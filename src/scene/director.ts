@@ -104,7 +104,8 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
     const towardWolf = unit(sub(wolf, prey), random(seed, round, x.wolf, 63) * TAU);
     if (x.success) {
       if (full) {
-        const reach = add(prey, mul(towardWolf, .6));
+        // 狼已贴着猎物（不到 .6）时原地扑，不往后退
+        const reach = distance(wolf, prey) <= .6 ? wolf : add(prey, mul(towardWolf, .6));
         beat({ id: x.wolf, act: 'lunge', t0: LUNGE_OK[0], t1: LUNGE_OK[1], from: wolf, to: reach, gait: 'gallop', face: prey });
         beat({ id: x.wolf, act: 'strike', t0: STRIKE[0], t1: STRIKE[1], from: reach, to: reach, face: prey });
         beat({ id: x.wolf, act: 'feed', t0: FEED[0], t1: FEED[1], from: reach, to: reach, face: prey });
@@ -209,4 +210,37 @@ export function shouldAnimate(lastShown: Snapshot | null, previous: Snapshot | n
 
 export function juvenileScale(born: number | undefined, round: number): number {
   return born === undefined ? 1 : .5 + .5 * Math.min(1, (round - born) / 5);
+}
+
+/** 排进时钟的一拍：start/end 为绝对毫秒。 */
+export interface TimedBeat extends Beat { start: number; end: number }
+
+/**
+ * 把一轮的动作排到绝对时间上：所有动物共用一个时钟（start = nowMs + t0·时长）。
+ * 唯一例外：某只动物的 move 若早于它的 busyUntil（上一轮的动作还没演完），改为从 busyUntil 开始。
+ * 返回后把本轮有动作的动物的 busyUntil 更新为它最后一个动作的结束时间。
+ */
+export function schedule(script: RoundScript, nowMs: number, busyUntil: Map<number, number>): TimedBeat[] {
+  const d = script.durationMs, last = new Map<number, number>();
+  const out = script.beats.map((b): TimedBeat => {
+    let start = nowMs + b.t0 * d, end = nowMs + b.t1 * d;
+    const busy = busyUntil.get(b.id);
+    if (b.act === 'move' && busy !== undefined && start < busy) { start = busy; end = Math.max(end, busy + .1 * d); }
+    last.set(b.id, Math.max(last.get(b.id) ?? -Infinity, end));
+    return { ...b, start, end };
+  });
+  for (const [id, end] of last) busyUntil.set(id, end);
+  return out;
+}
+
+/** 某地块在一轮中 t（0–1）时刻的草量：先被吃（.4–.62），收尾时再长回（.85–1）；quick 时只在收尾段过渡。 */
+export function grassAt(g: GrassTween, t: number, quick: boolean): number {
+  if (t >= 1) return g.after;
+  if (t <= (quick ? APPEAR[0] : MOVE_END)) return g.before;
+  const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+  if (quick) return lerp(g.before, g.after, (t - APPEAR[0]) / (1 - APPEAR[0]));
+  const low = Math.max(0, g.before - (g.regrown - g.after));
+  if (t < GRAZE_END) return lerp(g.before, low, (t - MOVE_END) / (GRAZE_END - MOVE_END));
+  if (t <= APPEAR[0]) return low;
+  return lerp(low, g.after, (t - APPEAR[0]) / (1 - APPEAR[0]));
 }

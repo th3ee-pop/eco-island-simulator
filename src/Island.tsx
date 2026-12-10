@@ -5,7 +5,7 @@ import {GLTFLoader,type GLTF} from 'three/addons/loaders/GLTFLoader.js';
 import {type Snapshot,type Tool,random} from './simulation';
 import {buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terrain';
 import {Actors} from './scene/actors';
-import {directRound,shouldAnimate,stillFrame,type Activity} from './scene/director';
+import {directRound,grassAt,shouldAnimate,stillFrame,type Activity,type RoundScript} from './scene/director';
 import {toolFootprint} from './scene/layout';
 import {loadCards,type CardName} from './scene/art';
 import {buildVegetation} from './scene/vegetation';
@@ -42,17 +42,24 @@ export default function Island(props:IslandProps){
    cards=c;vegetation=buildVegetation(c,current.current.snapshot.cells);scenery=buildScenery(c,fibre);scene.add(vegetation.group,scenery.group);ponds.addReeds(c);
   }).catch(e=>console.error('纸板卡片未能载入',e));
   let lastShown:Snapshot|null=null,lastWeather:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastPonds:string|null=null,lastSky:Snapshot['weather']|null=null;
+  // 正在演的一轮：植被跟着它的时间表先被吃、再长回；grassBuf 每帧复用
+  let round:{script:RoundScript;start:number;quick:boolean}|null=null;const grassBuf:number[]=[];
   function sync(now:number){const p=current.current,s=p.snapshot;
    ponds.set(p.sources,s.cells);
    if(lastWeather!==s){lastWeather=s;sun.color.set(s.weather==='drought'?'#ffd79c':s.weather==='rain'?'#ddeafa':'#fff0cb');sun.intensity=s.weather==='rain'?2:3.4;}
    if(vegetation){const k=p.sources.join(',');if(k!==lastPonds){lastPonds=k;vegetation.setPonds(p.sources);}}// 水源点地块上的花草挪到池塘外圈
-   if(vegetation&&lastGrass!==s){lastGrass=s;vegetation.setGrass(s.cells.map(c=>c.grass),s.weather);}// 任务 7 会改成按时间表渐变
    if(scenery&&lastSky!==s.weather){lastSky=s.weather;scenery.setWeather(s.weather,reduced);}
-   if(!actors||lastShown===s)return;// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
-   const o={speed:p.speed,reduced,sources:p.sources};
-   if(p.previous&&shouldAnimate(lastShown,p.previous,s))actors.play(directRound(p.previous,s,o),p.previous,s,now);
-   else actors.jump(stillFrame(p.previous,s,o),s,now);
-   lastShown=s;
+   if(actors&&lastShown!==s){// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
+    const o={speed:p.speed,reduced,sources:p.sources};
+    if(p.previous&&shouldAnimate(lastShown,p.previous,s)){const script=directRound(p.previous,s,o);actors.play(script,p.previous,s,now);round={script,start:now,quick:p.speed===4||reduced};}
+    else{actors.jump(stillFrame(p.previous,s,o),s,now,p.previous);round=null;lastGrass=null;}
+    lastShown=s;
+   }
+   if(!vegetation)return;
+   if(round){const t=Math.min(1,(now-round.start)/round.script.durationMs);
+    for(const g of round.script.grass)grassBuf[g.cell]=g.before===g.after&&g.regrown===g.after?g.after:grassAt(g,t,round.quick);
+    vegetation.setGrass(grassBuf,s.weather);lastGrass=s;if(t>=1)round=null;}
+   else if(lastGrass!==s){lastGrass=s;vegetation.setGrass(s.cells.map(c=>c.grass),s.weather);}
   }
   // 悬停高亮：记下悬停的地块，每帧按当前工具和阶段刷新，换工具或离开规划阶段时自动清掉
   let hover=-1,lit='';

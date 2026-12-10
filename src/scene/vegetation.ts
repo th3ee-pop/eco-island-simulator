@@ -94,10 +94,10 @@ export function buildVegetation(cards: Record<CardName, T.Texture>, cells: Cell[
     soils.push(spot(TUFTS + FLOWERS + SHRUBS + 1, .9, 1.2, .5));
   });
 
-  let scale = 1, last: number[] | null = null, lastWeather: Snapshot['weather'] | null = null;
+  let scale = 1, last: number[] | null = null, lastWeather: Snapshot['weather'] | null = null, dirty = false;
   const shown = new Float64Array(n).fill(NaN);
   function applyCell(ci: number, g: number, weather: Snapshot['weather']) {
-    shown[ci] = g;
+    shown[ci] = g; dirty = true;
     const f = flora(g, weather), visible = Math.round(TUFTS * f.density * scale);
     col.copy(GREEN).lerp(STRAW, f.dry);
     tufts[ci].forEach((t, i) => {
@@ -115,13 +115,16 @@ export function buildVegetation(cards: Record<CardName, T.Texture>, cells: Cell[
     place(soil.mesh, ci, ci, soils[ci], 1, 1, .012);
     soil.opacity.setX(ci, f.soil);
   }
-  function upload() {
+  function upload() { // 只有真的重摆过地块才上传实例缓冲：演出时每帧都会调用 setGrass
+    if (!dirty) return;
+    dirty = false;
     for (const m of [...tuftMeshes, flowerMesh, ...shrubMeshes, saplingMesh, soil.mesh]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; }
     soil.opacity.needsUpdate = true;
   }
   function apply(values: number[], weather: Snapshot['weather'], force: boolean) {
     const all = force || weather !== lastWeather;
-    last = values.slice(); lastWeather = weather;
+    if (last && last.length === values.length) for (let i = 0; i < n; i++) last[i] = values[i]; else last = values.slice();
+    lastWeather = weather;
     for (let ci = 0; ci < n; ci++) {
       const g = values[ci] ?? 0;
       if (all || !(Math.abs(g - shown[ci]) < .005)) applyCell(ci, g, weather);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { advance, createWorld, distance, simulate } from '../simulation.ts';
 import type { Scenario, Snapshot } from '../simulation.ts';
 import { animalSpot } from './layout.ts';
-import { directRound, juvenileScale, shouldAnimate, stillFrame } from './director.ts';
+import { directRound, grassAt, juvenileScale, schedule, shouldAnimate, stillFrame } from './director.ts';
 import type { Act, Speed, TagKind } from './director.ts';
 
 const run = (h: Snapshot[], o = {speed:1 as Speed, reduced:false, sources:[] as number[]}) => h.slice(1).map((s,i) => directRound(h[i], s, o));
@@ -98,4 +98,44 @@ test('只有岛上出生的才是幼崽', () => {
   assert.equal(juvenileScale(undefined, 9), 1);
   assert.equal(juvenileScale(4, 4), .5);
   assert.equal(juvenileScale(4, 9), 1);
+});
+test('上一轮的扑食没演完：狼本轮的移动后挪，捕猎仍与猎物同步', () => {
+  const o = {speed:1 as Speed, reduced:false, sources:[] as number[]}; let checked = 0;
+  for (const seed of [731, 10, 11, 12, 13, 14]) { const h = simulate(seed, 'drought');
+    for (let r = 1; r < h.length - 1; r++) for (const k of h[r].log.hunts.filter(x => x.success)) {
+      const busy = new Map<number,number>();
+      schedule(directRound(h[r-1], h[r], o), 0, busy);
+      const until = busy.get(k.wolf)!; assert.ok(until > 1500);
+      const next = schedule(directRound(h[r], h[r+1], o), 1500, busy);
+      assert.ok(next.filter(b => b.id === k.wolf).every(b => b.start >= until - 1e-6));
+      for (const b of next.filter(b => b.act !== 'move')) assert.equal(b.start, 1500 + b.t0 * 1500);
+      for (const x of h[r+1].log.hunts.filter(x => x.success)) {
+        const strike = next.find(b => b.id === x.wolf && b.act === 'strike')!, fall = next.find(b => b.id === x.deer && b.act === 'collapse')!;
+        assert.ok(fall.start >= strike.start);
+      }
+      checked++;
+    } }
+  assert.ok(checked > 0);
+});
+test('不忙的动物按原时间开始', () => {
+  const h = simulate(731,'drought'), sc = directRound(h[2], h[3], {speed:2, reduced:false, sources:[]});
+  for (const b of schedule(sc, 1000, new Map())) { assert.equal(b.start, 1000 + b.t0 * 750); assert.equal(b.end, 1000 + b.t1 * 750); }
+});
+test('草量过渡：先被吃再长回，两端对得上', () => {
+  const g = {cell:0, before:.5, regrown:.6, after:.45};
+  assert.equal(grassAt(g, 0, false), .5); assert.ok(Math.abs(grassAt(g, .7, false) - .35) < 1e-9);
+  assert.equal(grassAt(g, 1, false), .45); assert.equal(grassAt(g, .5, true), .5); assert.equal(grassAt(g, 1, true), .45);
+  assert.equal(grassAt({cell:0, before:.05, regrown:.3, after:.1}, .7, false), 0);
+});
+test('成功的扑击不会让狼离猎物更远（贴身时原地扑）', () => {
+  let near = 0, checked = 0;
+  for (const seed of [731, 10, 11, 12, 13, 14]) for (const scn of ['drought','crowding'] as Scenario[]) run(simulate(seed, scn)).forEach(sc => {
+    for (const b of sc.beats.filter(b => b.act === 'lunge')) {
+      if (!sc.beats.some(s => s.id === b.id && s.act === 'strike')) continue;
+      const start = distance(b.from!, b.face!), end = distance(b.to!, b.face!);
+      if (start < .6) near++;
+      assert.ok(end <= start + 1e-9); checked++;
+    }
+  });
+  assert.ok(checked > 0); assert.ok(near > 0);
 });
