@@ -103,9 +103,19 @@ export function buildTerrain(fibre: T.Texture): { group: T.Group; cellDiscs: T.M
 
 const WVERT = `varying vec3 vW; varying vec2 vUv; void main(){ vUv=uv; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`;
 // 海水：深浅、岸线泡沫、波纹与波光都按到真实岸线（主岛 + 小岛）的距离计算
+// 雨滴落水：世界坐标按 cell 大小分格，每格一个随机位置的小圆环，从中心扩散并淡出；每个周期换一个位置
+const RAIN_GLSL = `
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float ring1(vec2 p,float cell,float t,float seed){
+  vec2 q=p/cell, g=floor(q), f=q-g; float h=hash(g+seed), k=t*.85+h, ph=fract(k), cyc=floor(k);
+  vec2 c=.35+.3*vec2(hash(g+cyc*1.73+seed+.3),hash(g-cyc*1.31+seed+7.1));
+  return (1.-smoothstep(0.,.06,abs(length(f-c)-ph*.3)))*(1.-ph)*step(.35,hash(g+cyc*.57+seed+3.3));
+}
+float ripples(vec2 p,float cell,float t){return max(ring1(p,cell,t,0.),ring1(p+cell*.5,cell,t*1.13+.4,11.));}`;
 const WATER_FRAG = `
 varying vec3 vW; uniform float uTime; uniform sampler2D uField; uniform float uExtent; uniform float uScale; uniform float uOffset; uniform vec2 uReefs[REEFS]; uniform float uReefR; uniform vec3 uCam;
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+uniform float uRain; uniform vec3 uTint; uniform vec3 uFog; uniform float uFogNear; uniform float uFogFar;
+${RAIN_GLSL}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 vec3 lin(vec3 c){return pow(c,vec3(2.2));}
 void main(){
@@ -123,16 +133,21 @@ void main(){
   float c=noise(p*1.3+vec2(uTime*.22,0.))*noise(p*1.8-vec2(0.,uTime*.18));
   col+=smoothstep(.42,.62,c)*.10*(1.-depth);
   col=mix(col,vec3(1.),clamp(foam+shore,0.,1.));
-  float fogF=smoothstep(60.,170.,distance(vW,uCam));
-  col=mix(col,vec3(.80,.92,.90),fogF);
+  float dist=distance(vW,uCam);
+  if(uRain>.001)col=mix(col,vec3(.93,.97,.97),ripples(p,2.4,uTime)*uRain*.65*(1.-smoothstep(70.,150.,dist)));
+  col*=uTint;
+  col=mix(col,uFog,smoothstep(uFogNear,uFogFar,dist));
   gl_FragColor=vec4(lin(col),mix(.7,1.,smoothstep(0.,4.,d)));
   #include <colorspace_fragment>
 }`;
 const POND_FRAG = `
-varying vec3 vW; varying vec2 vUv; uniform float uTime;
+varying vec3 vW; varying vec2 vUv; uniform float uTime; uniform float uRain; uniform vec3 uTint;
+${RAIN_GLSL}
 vec3 lin(vec3 c){return pow(c,vec3(2.2));}
 void main(){ float r=length(vUv-.5)*2.; vec3 col=mix(vec3(.30,.70,.78),vec3(.62,.90,.86),smoothstep(.35,1.,r));
   float ring=smoothstep(.86,.99,sin(r*11.-uTime*1.6))*(1.-r)*.9; col=mix(col,vec3(1.),ring*.6+smoothstep(.9,1.,r)*.7);
+  if(uRain>.001)col=mix(col,vec3(.95,.98,.98),ripples(vW.xz,.75,uTime)*uRain*.7*(1.-smoothstep(.85,.95,r)));
+  col*=uTint;
   gl_FragColor=vec4(lin(col),.92);
   #include <colorspace_fragment>
 }`;
@@ -140,15 +155,19 @@ void main(){ float r=length(vUv-.5)*2.; vec3 col=mix(vec3(.30,.70,.78),vec3(.62,
 const FIELD_SIZE = 256, FIELD_EXTENT = 120, FIELD_SCALE = 40;
 
 /** 着色器海水 + 海床。距离场约 350 ms，只在建场景时算一次。 */
-export function buildSea(camera: T.Camera): { mesh: T.Mesh; update(t: number): void; setSimple(on: boolean): void; dispose(): void } {
+export interface Atmosphere { fog: T.Color; near: number; far: number; tint: T.Vector3 } // fog 为工作色彩空间；tint 为显示值上的乘数
+export function buildSea(camera: T.Camera): {
+  mesh: T.Mesh; update(t: number): void; setSimple(on: boolean): void; setRain(v: number): void; setAtmosphere(a: Atmosphere): void; dispose(): void;
+} {
   // 距离按 0–40 编码成 8 位（每级约 0.16），可线性过滤，不依赖浮点纹理过滤扩展
   const raw = shoreDistanceField(FIELD_SIZE, FIELD_EXTENT), bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = Math.round(Math.min(1, Math.max(0, raw[i] / FIELD_SCALE)) * 255);
   const field = new T.DataTexture(bytes, FIELD_SIZE, FIELD_SIZE, T.RedFormat, T.UnsignedByteType);
   field.magFilter = field.minFilter = T.LinearFilter; field.wrapS = field.wrapT = T.ClampToEdgeWrapping; field.needsUpdate = true;
-  const uniforms = { uTime: { value: 0 }, uField: { value: field }, uExtent: { value: FIELD_EXTENT }, uScale: { value: FIELD_SCALE }, uOffset: { value: SAND_GROW }, uReefs: { value: REEFS.map(p => new T.Vector2(p.x, p.z)) }, uReefR: { value: REEF_R }, uCam: { value: camera.position } };
+  const uniforms = { uTime: { value: 0 }, uField: { value: field }, uExtent: { value: FIELD_EXTENT }, uScale: { value: FIELD_SCALE }, uOffset: { value: SAND_GROW }, uReefs: { value: REEFS.map(p => new T.Vector2(p.x, p.z)) }, uReefR: { value: REEF_R }, uCam: { value: camera.position },
+    uRain: { value: 0 }, uTint: { value: new T.Vector3(1, 1, 1) }, uFog: { value: new T.Color(.80, .92, .90) }, uFogNear: { value: 60 }, uFogFar: { value: 170 } };
   const shader = new T.ShaderMaterial({ vertexShader: WVERT, fragmentShader: WATER_FRAG, uniforms, defines: { REEFS: REEFS.length }, transparent: true, depthWrite: false });
-  const simple = new T.MeshLambertMaterial({ color: '#5fb3c0' });
+  const simple = new T.MeshLambertMaterial({ color: '#5fb3c0' }), tmp = new T.Color();
   const mesh = new T.Mesh<T.BufferGeometry, T.Material>(new T.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), shader);
   const bedGeo = new T.CircleGeometry(70, 48).rotateX(-Math.PI / 2), bedMat = new T.MeshLambertMaterial({ color: '#cfc08f' });
   const bed = new T.Mesh(bedGeo, bedMat); bed.position.y = -1.1; bed.receiveShadow = true; mesh.add(bed);
@@ -156,15 +175,21 @@ export function buildSea(camera: T.Camera): { mesh: T.Mesh; update(t: number): v
     mesh,
     update(t) { uniforms.uTime.value = t; },
     setSimple(on) { mesh.material = on ? simple : shader; },
+    setRain(v) { uniforms.uRain.value = v; },
+    setAtmosphere(a) { // 着色器在显示值里算颜色、最后才转线性：雾色要换回 sRGB 分量
+      a.fog.getRGB(uniforms.uFog.value, T.SRGBColorSpace); uniforms.uFogNear.value = a.near; uniforms.uFogFar.value = a.far; uniforms.uTint.value.copy(a.tint);
+      simple.color.set('#5fb3c0').multiply(tmp.setRGB(a.tint.x, a.tint.y, a.tint.z, T.SRGBColorSpace));
+    },
     dispose() { field.dispose(); shader.dispose(); simple.dispose(); mesh.geometry.dispose(); bedGeo.dispose(); bedMat.dispose(); },
   };
 }
 
 /** 水源点池塘：奶白纸边 + 带涟漪的水面，中心为水源点地块的 cellCenter；卡片载入后 addReeds 给每个池塘边加 6 丛芦苇。 */
 export function buildPonds(): {
-  group: T.Group; set(sources: number[], cells: Cell[]): void; addReeds(cards: Record<CardName, T.Texture>): void; update(t: number): void; dispose(): void;
+  group: T.Group; set(sources: number[], cells: Cell[]): void; addReeds(cards: Record<CardName, T.Texture>): void; update(t: number): void;
+  setRain(v: number): void; setTint(tint: T.Vector3): void; dispose(): void;
 } {
-  const group = new T.Group(), uniforms = { uTime: { value: 0 } };
+  const group = new T.Group(), uniforms = { uTime: { value: 0 }, uRain: { value: 0 }, uTint: { value: new T.Vector3(1, 1, 1) } };
   const water = new T.ShaderMaterial({ vertexShader: WVERT, fragmentShader: POND_FRAG, uniforms, transparent: true, depthWrite: false });
   const waterGeo = new T.CircleGeometry(1.55, 40).rotateX(-Math.PI / 2);
   const rimCap = new T.MeshLambertMaterial({ color: '#fbf8ee' }), rimSide = new T.MeshLambertMaterial({ color: '#f7f0de' });
@@ -200,6 +225,8 @@ export function buildPonds(): {
       if (shown) build(...shown); // 卡片晚于池塘到达：按当前水源点重建一次
     },
     update(t) { uniforms.uTime.value = t; },
+    setRain(v) { uniforms.uRain.value = v; },
+    setTint(tint) { uniforms.uTint.value.copy(tint); },
     dispose() { group.clear(); water.dispose(); waterGeo.dispose(); rimCap.dispose(); rimSide.dispose(); rimGeo.dispose(); reed?.material.dispose(); reed?.depth.dispose(); reedGeo?.dispose(); },
   };
 }

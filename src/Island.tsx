@@ -2,14 +2,15 @@ import {useEffect,useRef,useState} from 'react';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader,type GLTF} from 'three/addons/loaders/GLTFLoader.js';
-import {type Snapshot,type Tool,random} from './simulation';
+import {type Snapshot,type Tool} from './simulation';
 import {buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terrain';
 import {Actors} from './scene/actors';
 import {directRound,grassAt,shouldAnimate,stillFrame,type Activity,type RoundScript} from './scene/director';
 import {toolFootprint} from './scene/layout';
 import {loadCards,type CardName} from './scene/art';
 import {buildVegetation} from './scene/vegetation';
-import {buildScenery} from './scene/scenery';
+import {buildScenery,swayCards} from './scene/scenery';
+import {Tags} from './scene/tags';
 export interface IslandProps {
  snapshot:Snapshot;previous:Snapshot|null;sources:number[];
  speed:1|2|4;playing:boolean;
@@ -18,6 +19,14 @@ export interface IslandProps {
 }
 const ACTIVITY:Record<Activity,string>={graze:'正在吃草',browse:'正在啃灌木',drink:'正在喝水',chase:'正在追捕',startle:'刚刚受惊逃开',newborn:'刚出生',idle:'在休息'};
 const VIEWS:[number,number,number][]=[[40,44,50],[20,8,25]];// 俯瞰、近地
+// 三种天气的光照、雾与水面色调（tint 是海水/池塘显示值上的乘数）；雨季整体暗约 15%
+interface Look {sun:T.Color;sunI:number;sky:T.Color;ground:T.Color;hemiI:number;fog:T.Color;near:number;tint:T.Vector3;rain:number}
+const look=(sun:string,sunI:number,sky:string,ground:string,hemiI:number,fog:string,near:number,tint:[number,number,number],rain:number):Look=>({sun:new T.Color(sun),sunI,sky:new T.Color(sky),ground:new T.Color(ground),hemiI,fog:new T.Color(fog),near,tint:new T.Vector3(...tint),rain});
+const LOOKS:Record<Snapshot['weather'],Look>={
+ sun:look('#fff0cb',3.4,'#fffae7','#476957',2.5,'#cdeae6',60,[1,1,1],0),
+ drought:look('#ffd9a0',3.4,'#fff4dc','#857a45',2.5,'#e6dcc0',60,[1.04,1,.9],0),
+ rain:look('#dce8f4',2.9,'#e2edf3','#3f5c58',2.1,'#bfd0d4',40,[.84,.88,.92],1),
+};
 export default function Island(props:IslandProps){
  const mount=useRef<HTMLDivElement>(null),current=useRef(props);current.current=props;
  const [status,setStatus]=useState('正在搭建岛屿…');
@@ -28,11 +37,12 @@ export default function Island(props:IslandProps){
   const scene=new T.Scene();buildSky(scene);
   const camera=new T.PerspectiveCamera(42,1,.1,500);camera.position.set(...VIEWS[0]);
   const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,0,0);controls.enableDamping=true;controls.minDistance=10;controls.maxDistance=100;controls.maxPolarAngle=Math.PI*.47;
-  scene.add(new T.HemisphereLight('#fffae7','#476957',2.5));const sun=new T.DirectionalLight('#fff0cb',3.4);sun.position.set(-15,30,10);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-34,right:34,top:34,bottom:-34,near:1,far:100});sun.shadow.bias=-.001;scene.add(sun);
+  const hemi=new T.HemisphereLight('#fffae7','#476957',2.5);scene.add(hemi);const sun=new T.DirectionalLight('#fff0cb',3.4);sun.position.set(-15,30,10);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-34,right:34,top:34,bottom:-34,near:1,far:100});sun.shadow.bias=-.001;scene.add(sun);
   const fibre=paperFibre();
   const terrain=buildTerrain(fibre);scene.add(terrain.group);const discs=terrain.cellDiscs;
   const sea=buildSea(camera);scene.add(sea.mesh);
   const ponds=buildPonds();scene.add(ponds.group);
+  const tags=new Tags(host,scene);
   const loader=new GLTFLoader();let disposed=false,actors:Actors|null=null,templates:GLTF[]=[];
   const asset=(name:string)=>loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}`);
   Promise.all([asset('Deer.gltf'),asset('Wolf.gltf')]).then(([deer,wolf])=>{templates=[deer,wolf];if(disposed)return;actors=new Actors(scene,{deer,wolf},reduced);setStatus('');}).catch(()=>{if(!disposed)setStatus('动物模型未能载入。请检查本地模型文件，然后刷新页面。');});
@@ -40,21 +50,35 @@ export default function Island(props:IslandProps){
   let cards:Record<CardName,T.Texture>|null=null,vegetation:ReturnType<typeof buildVegetation>|null=null,scenery:ReturnType<typeof buildScenery>|null=null;
   loadCards().then(c=>{if(disposed){Object.values(c).forEach(t=>t.dispose());return;}
    cards=c;vegetation=buildVegetation(c,current.current.snapshot.cells);scenery=buildScenery(c,fibre);scene.add(vegetation.group,scenery.group);ponds.addReeds(c);
+   swayCards(vegetation.group,.06);scenery.setRain(rainNow);// 草丛、灌木、小树苗的上半部分随风摇摆；布景晚到时补上当前雨量
   }).catch(e=>console.error('纸板卡片未能载入',e));
-  let lastShown:Snapshot|null=null,lastWeather:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastPonds:string|null=null,lastSky:Snapshot['weather']|null=null;
+  let lastShown:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastPonds:string|null=null,lastSky:Snapshot['weather']|null=null,lastMeadow:Snapshot|null=null;
   // 正在演的一轮：植被跟着它的时间表先被吃、再长回；grassBuf 每帧复用
   let round:{script:RoundScript;start:number;quick:boolean}|null=null;const grassBuf:number[]=[];
+  // 天气：演出时在一轮的 .85–1 段从上一轮的天气过渡到这一轮；切镜（或模型未载入）时直接到位
+  const fog=scene.fog as T.Fog,tint=new T.Vector3(),atmo={fog:fog.color,near:fog.near,far:fog.far,tint};
+  let wFrom:Snapshot['weather']='sun',wTo:Snapshot['weather']='sun',wT0=0,wT1=0,wSnap:Snapshot|null=null,wK=-1,rainNow=0;
+  function blend(a:Look,b:Look,k:number){const mix=(x:number,y:number)=>x+(y-x)*k;
+   sun.color.lerpColors(a.sun,b.sun,k);sun.intensity=mix(a.sunI,b.sunI);hemi.color.lerpColors(a.sky,b.sky,k);hemi.groundColor.lerpColors(a.ground,b.ground,k);hemi.intensity=mix(a.hemiI,b.hemiI);
+   fog.color.lerpColors(a.fog,b.fog,k);fog.near=atmo.near=mix(a.near,b.near);tint.lerpVectors(a.tint,b.tint,k);sea.setAtmosphere(atmo);ponds.setTint(tint);
+   rainNow=mix(a.rain,b.rain);sea.setRain(rainNow);ponds.setRain(rainNow);scenery?.setRain(rainNow);}
+  function weather(now:number,s:Snapshot,prev:Snapshot|null){
+   if(wSnap!==s){wSnap=s;const r=round&&round.start===now&&prev?round.script:null;// 本帧刚开演的一轮
+    wFrom=r?prev!.weather:s.weather;wTo=s.weather;wT0=r?now+.85*r.durationMs:0;wT1=r?now+r.durationMs:0;wK=-1;}
+   const k=wT1>wT0?T.MathUtils.smoothstep(now,wT0,wT1):1;if(k===wK)return;wK=k;blend(LOOKS[wFrom],LOOKS[wTo],k);}
   function sync(now:number){const p=current.current,s=p.snapshot;
    ponds.set(p.sources,s.cells);
-   if(lastWeather!==s){lastWeather=s;sun.color.set(s.weather==='drought'?'#ffd79c':s.weather==='rain'?'#ddeafa':'#fff0cb');sun.intensity=s.weather==='rain'?2:3.4;}
    if(vegetation){const k=p.sources.join(',');if(k!==lastPonds){lastPonds=k;vegetation.setPonds(p.sources);}}// 水源点地块上的花草挪到池塘外圈
    if(scenery&&lastSky!==s.weather){lastSky=s.weather;scenery.setWeather(s.weather,reduced);}
+   if(scenery&&lastMeadow!==s){lastMeadow=s;scenery.setMeadows(s);}// 蝴蝶每轮按快照换地块
    if(actors&&lastShown!==s){// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
     const o={speed:p.speed,reduced,sources:p.sources};
-    if(p.previous&&shouldAnimate(lastShown,p.previous,s)){const script=directRound(p.previous,s,o);actors.play(script,p.previous,s,now);round={script,start:now,quick:p.speed===4||reduced};}
-    else{actors.jump(stillFrame(p.previous,s,o),s,now,p.previous);round=null;lastGrass=null;}
+    if(p.previous&&shouldAnimate(lastShown,p.previous,s)){const script=directRound(p.previous,s,o);actors.play(script,p.previous,s,now);round={script,start:now,quick:p.speed===4||reduced};tags.show(script.tags,s.cells,now,script.durationMs);}
+    else{const still=stillFrame(p.previous,s,o);actors.jump(still,s,now,p.previous);round=null;lastGrass=null;
+     tags.clear();tags.show(still.tags.map(t=>({...t,t:0})),s.cells,now,still.durationMs);}// 切镜（含回看跳转）：当轮纸签立即出现
     lastShown=s;
    }
+   weather(now,s,p.previous);
    if(!vegetation)return;
    if(round){const t=Math.min(1,(now-round.start)/round.script.durationMs);
     for(const g of round.script.grass)grassBuf[g.cell]=g.before===g.after&&g.regrown===g.after?g.after:grassAt(g,t,round.quick);
@@ -65,7 +89,6 @@ export default function Island(props:IslandProps){
   let hover=-1,lit='';
   function highlight(){const p=current.current;const ids=p.planning&&p.tool&&hover>=0?toolFootprint(p.snapshot.cells,hover,p.tool):[];const key=ids.join(',');if(key===lit)return;lit=key;const on=new Set(ids);
    discs.forEach((d,i)=>{(d.material as T.MeshBasicMaterial).opacity=on.has(i)?.45:0;d.children[0].visible=on.has(i);});}
-  const rainCount=900,rainGeo=new T.BufferGeometry(),rainPos=new Float32Array(rainCount*3);for(let i=0;i<rainCount;i++){rainPos[i*3]=(random(4,0,i)-.5)*60;rainPos[i*3+1]=random(4,1,i)*18;rainPos[i*3+2]=(random(4,2,i)-.5)*60;}rainGeo.setAttribute('position',new T.BufferAttribute(rainPos,3));const rain=new T.Points(rainGeo,new T.PointsMaterial({color:'#dbf4f4',size:.06,transparent:true,opacity:.65}));scene.add(rain);
   const ray=new T.Raycaster(),pointer=new T.Vector2();let down={x:0,y:0};
   function cast(e:PointerEvent,objects:T.Object3D[]){const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);return ray.intersectObjects(objects,true);}
   const cellAt=(e:PointerEvent)=>{const h=cast(e,discs)[0];return h?h.object.userData.cell as number:-1;};
@@ -79,7 +102,7 @@ export default function Island(props:IslandProps){
    const cell=cellAt(e);if(cell>=0){const c=p.snapshot.cells[cell];p.onInspect(`地块 ${c.id+1} · 草地覆盖 ${Math.round(c.grass*100)}%${c.water?' · 水源覆盖区':''}`);}
   };
   renderer.domElement.addEventListener('pointerdown',onDown);renderer.domElement.addEventListener('pointermove',onMove);renderer.domElement.addEventListener('pointerleave',onLeave);renderer.domElement.addEventListener('pointerup',onUp);
-  const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();
+  const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);tags.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();
   let frame=0,lastFrame=performance.now(),time=0;
   const tick=()=>{frame=requestAnimationFrame(tick);const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.06);lastFrame=now;if(document.hidden)return;
    const p=current.current;
@@ -87,16 +110,15 @@ export default function Island(props:IslandProps){
    sync(now);highlight();
    if(lastView!==p.view){lastView=p.view;camera.position.set(...VIEWS[lastView%2]);controls.target.set(0,0,0);}
    if(!reduced)time+=dt;sea.update(time);ponds.update(time);scenery?.update(time,dt,reduced);
-   rain.visible=!reduced&&p.snapshot.weather==='rain';if(rain.visible){for(let i=0;i<rainCount;i++){rainPos[i*3+1]-=dt*9;if(rainPos[i*3+1]<0)rainPos[i*3+1]=18;}rainGeo.attributes.position.needsUpdate=true;}
-   controls.update();renderer.render(scene,camera);
+   controls.update();renderer.render(scene,camera);tags.render(camera,now);
   };tick();
   return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();
    renderer.domElement.removeEventListener('pointerdown',onDown);renderer.domElement.removeEventListener('pointermove',onMove);renderer.domElement.removeEventListener('pointerleave',onLeave);renderer.domElement.removeEventListener('pointerup',onUp);
    const gs=new Set<T.BufferGeometry>(),ms=new Set<T.Material>();
-   const collect=(root:T.Object3D)=>root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}
+   const collect=(root:T.Object3D)=>root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points||o instanceof T.Line){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}
     if(o instanceof T.Mesh&&o.customDepthMaterial)ms.add(o.customDepthMaterial);if(o instanceof T.InstancedMesh)o.dispose();});
    collect(scene);for(const g of templates)collect(g.scene);// 模板与克隆共用几何体；模板自带的原始材质也一并释放
-   actors?.dispose();sea.dispose();ponds.dispose();
+   tags.dispose();actors?.dispose();sea.dispose();ponds.dispose();
    gs.forEach(g=>g.dispose());ms.forEach(m=>{Object.values(m).forEach(v=>{if(v instanceof T.Texture)v.dispose();});m.dispose();});
    if(cards)Object.values(cards).forEach(t=>t.dispose());
    fibre.dispose();if(scene.background instanceof T.Texture)scene.background.dispose();
