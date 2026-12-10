@@ -25,6 +25,7 @@ interface Actor {
   id: number; species: Species; root: T.Group; mixer: T.AnimationMixer; action: T.AnimationAction | null;
   queue: TimedBeat[]; beat: TimedBeat | null; fx: number; fz: number; // fx/fz：当前这一拍开始时的实际位置
   grow: Grow | null; dead: boolean; fade: Fade | null; drinking: boolean;
+  hold: boolean; // 刚演完 strike：在下一拍开始前保持 Attack，不淡回 Idle
 }
 interface DrinkSpot { id: number; to: Point; face: Point }
 
@@ -96,7 +97,7 @@ export class Actors {
     });
     const root = new T.Group(); root.add(model); root.userData.animal = id;
     root.rotation.y = random(seed, round, id, 8) * TAU;
-    const a: Actor = { id, species: sp, root, mixer: new T.AnimationMixer(model), action: null, queue: [], beat: null, fx: 0, fz: 0, grow: null, dead: false, fade: null, drinking: false };
+    const a: Actor = { id, species: sp, root, mixer: new T.AnimationMixer(model), action: null, queue: [], beat: null, fx: 0, fz: 0, grow: null, dead: false, fade: null, drinking: false, hold: false };
     this.place(a, p.x, p.z);
     this.pose(a, 'Idle', random(seed, 0, id, 5));
     this.scene.add(root);
@@ -121,15 +122,15 @@ export class Actors {
     return clips.get(name) ?? clips.get('Idle');
   }
 
-  /** 切换动画片段（.2 秒交叉淡入淡出）；同一片段只改速度。Death 只播一次并停在最后一帧。 */
-  private setClip(a: Actor, name: string, timeScale = 1) {
+  /** 切换动画片段（默认 .2 秒交叉淡入淡出）；同一片段只改速度。Death、Attack 只播一次并停在最后一帧。 */
+  private setClip(a: Actor, name: string, timeScale = 1, fade = .2) {
     const clip = this.clip(a, name);
     if (!clip) return;
     if (a.action?.getClip() === clip) { a.action.timeScale = timeScale; return; }
-    const once = clip.name === 'Death', next = a.mixer.clipAction(clip);
+    const once = clip.name === 'Death' || clip.name === 'Attack', next = a.mixer.clipAction(clip);
     next.reset(); next.timeScale = timeScale; next.setLoop(once ? T.LoopOnce : T.LoopRepeat, Infinity); next.clampWhenFinished = once;
     next.play();
-    if (a.action && !this.reduced) a.action.crossFadeTo(next, .2, false); else a.action?.stop();
+    if (a.action && !this.reduced) a.action.crossFadeTo(next, fade, false); else a.action?.stop();
     a.action = next;
     if (this.reduced) { if (once) next.time = clip.duration; a.mixer.update(0); } // 减少动效：直接摆出姿势
   }
@@ -170,7 +171,7 @@ export class Actors {
       if (a && a.species !== x.species) { this.discard(a); this.actors.delete(x.id); a = undefined; }
       const p = standSpot(next.seed, x.id, next.cells[x.cell], this.sources);
       if (!a) { a = this.create(x.id, x.species, next.seed, next.round, p); this.actors.set(x.id, a); }
-      Object.assign(a, { queue: [], beat: null, grow: null, dead: false, drinking: false });
+      Object.assign(a, { queue: [], beat: null, grow: null, dead: false, drinking: false, hold: false });
       this.place(a, p.x, p.z);
       a.root.rotation.y = random(next.seed, next.round, x.id, 8) * TAU; // 静止画面只取决于（种子、方案、轮次）
       a.root.scale.setScalar(juvenileScale(x.born, next.round));
@@ -230,7 +231,7 @@ export class Actors {
       const b = a.queue.shift()!;
       if (a.beat !== b) this.begin(a, b);
       if (MOVING.has(b.act) && b.to) this.place(a, b.to.x, b.to.z);
-      a.beat = null;
+      a.beat = null; a.hold = b.act === 'strike';
     }
     const b = a.queue[0];
     if (b && b.start <= now) {
@@ -241,7 +242,7 @@ export class Actors {
       }
       const look = b.act === 'move' ? b.to : b.face ?? b.to;
       if (look) this.turn(a, look, dt);
-    } else if (!a.dead) this.setClip(a, a.queue.length ? 'Idle' : this.idleClip(a, now));
+    } else if (!a.dead && !(a.hold && a.queue.length)) this.setClip(a, a.queue.length ? 'Idle' : this.idleClip(a, now));
     const g = a.grow;
     if (g && now >= g.start) {
       g.from ??= a.root.scale.x;
@@ -254,12 +255,13 @@ export class Actors {
 
   /** 一拍开始：记下实际位置（移动从这里出发，而不是 beat.from），换上对应的动画。 */
   private begin(a: Actor, b: TimedBeat) {
-    a.beat = b; a.fx = a.root.position.x; a.fz = a.root.position.z;
+    a.beat = b; a.hold = false; a.fx = a.root.position.x; a.fz = a.root.position.z;
     if (b.act === 'collapse') a.dead = true;
     const [name, speed] = clipFor(b);
     // 留在原地的 move/return（没换地块）不原地踏步
     const still = (b.act === 'move' || b.act === 'return') && b.to && Math.hypot(b.to.x - a.fx, b.to.z - a.fz) < .05;
-    this.setClip(a, still ? 'Idle' : name, still ? 1 : speed);
+    // 很短的拍子（例如 1 倍速下 75 毫秒的 strike）用更短的交叉淡入，让动作真正露出来
+    this.setClip(a, still ? 'Idle' : name, still ? 1 : speed, Math.min(.2, .4 * (b.end - b.start) / 1000));
   }
 
   /** 闲置：偶尔换一个闲置动作（不播 Eating）；减少动效时不变。 */
@@ -271,7 +273,8 @@ export class Actors {
 
   /** 暂停且 1 倍速时：水源附近选中的鹿在手头的动作演完后走到池边，循环吃水。 */
   private planDrinking(now: number, allow: boolean, sources: number[], s: Snapshot) {
-    if (!allow || !sources.length) { this.stopDrinking(); this.drinkFor = null; return; }
+    // 减少动效时不演喝水（与导演一致：drinking = 1 倍速且不减少动效）
+    if (!allow || this.reduced || !sources.length) { this.stopDrinking(); this.drinkFor = null; return; }
     if (this.drinkFor !== s || this.drinkSources !== sources) {
       this.stopDrinking(); this.drinkFor = s; this.drinkSources = sources; this.drinkPlan = drinkers(s, sources);
     }
@@ -298,7 +301,7 @@ export class Actors {
         const src = o.material as T.Material;
         let m = clones.get(src);
         if (!m) { m = src.clone(); m.transparent = true; clones.set(src, m); }
-        o.material = m;
+        o.material = m; o.castShadow = false; // 半透明的尸体不再投下实心影子
       });
       f.mats = [...clones.values()]; f.y = c.root.position.y;
     }

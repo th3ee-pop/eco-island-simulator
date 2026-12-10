@@ -133,7 +133,7 @@ test('成功的扑击不会让狼离猎物更远（贴身时原地扑）', () =>
     for (const b of sc.beats.filter(b => b.act === 'lunge')) {
       if (!sc.beats.some(s => s.id === b.id && s.act === 'strike')) continue;
       const start = distance(b.from!, b.face!), end = distance(b.to!, b.face!);
-      if (start < .6) near++;
+      if (start < .6) { near++; assert.deepEqual([b.to!.x, b.to!.z], [b.from!.x, b.from!.z]); }
       assert.ok(end <= start + 1e-9); checked++;
     }
   });
