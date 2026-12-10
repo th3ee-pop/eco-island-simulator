@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyPlan, createWorld } from '../simulation.ts';
+import { ISLETS, ISLET_MEADOW, ISLET_SAND_TOP, ISLET_TOP, isletOutline } from './layout.ts';
 import { CAMP, animalSpot, cellCenter, standSpot, groundHeight, inside, landOutline, scatter, shoreDistanceField, toolFootprint } from './layout.ts';
 
 const cells = createWorld().cells;
@@ -65,4 +66,13 @@ test('水源点地块上的落脚点在池塘外圈，其他地块与 animalSpot
     const other = cells[(src + 7) % 45];
     if (other.id !== 5) assert.deepEqual(standSpot(seed, id, other, [src, 5]), animalSpot(seed, id, other));
   }
+});
+test('小岛地面高度与纸板一致：中间草地顶面、外圈沙滩顶面', () => {
+  assert.equal(ISLET_TOP, .6); assert.equal(ISLET_SAND_TOP, .35);
+  ISLETS.forEach((s, i) => {
+    assert.equal(groundHeight(s.center), ISLET_TOP);
+    const ring = { x: s.center.x + s.r * (ISLET_MEADOW + 1) / 2, z: s.center.z };
+    assert.ok(inside(ring, isletOutline(i)) && !inside(ring, isletOutline(i, ISLET_MEADOW)));
+    assert.equal(groundHeight(ring), ISLET_SAND_TOP);
+  });
 });

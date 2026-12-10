@@ -155,3 +155,33 @@ test('天气只在变化（或上一段过渡没走完）时于一轮的 .85–1
   assert.deepEqual(weatherWindow(played, 'drought', 'drought', 1200), [4400, 5000]); // 上一段没走完：从当前画面接着过渡
   assert.equal(weatherWindow(null, 'sun', 'rain', 0), null);           // 切镜：直接到位
 });
+
+test('生了幼崽的父母不去喝水（幼崽出现在父母身边）', () => {
+  const sources = [10, 20, 31]; let checked = 0;
+  for (const seed of [731, 10, 11, 12, 13, 14]) for (const scn of ['drought','crowding'] as Scenario[]) {
+    const h = simulate(seed, scn, [{tool:'water',cell:20}]);
+    run(h, {speed:1, reduced:false, sources}).forEach((sc, i) => { const s = h[i+1];
+      for (const b of s.log.births) {
+        const parent = s.animals.find(a => a.id === b.parent);
+        if (parent?.species === 'deer' && sources.some(src => distance(s.cells[parent.cell], s.cells[src]) <= 1.05)) checked++;
+        assert.ok(!sc.beats.some(x => x.id === b.parent && x.act === 'drink'));
+      }
+    });
+  }
+  assert.ok(checked > 0);
+});
+test('饿死的动物慢慢走（walk、减速），走完再倒下', () => {
+  let checked = 0;
+  for (const seed of [731, 10, 11, 12, 13, 14]) for (const scn of ['drought','crowding'] as Scenario[]) { const h = simulate(seed, scn);
+    for (const o of [{speed:1 as Speed, reduced:false}, {speed:2 as Speed, reduced:false}, {speed:4 as Speed, reduced:false}, {speed:1 as Speed, reduced:true}])
+      run(h, {...o, sources:[]}).forEach((sc, i) => { for (const id of h[i+1].log.starved) {
+        const move = sc.beats.find(b => b.id === id && b.act === 'move'), fall = sc.beats.find(b => b.id === id && b.act === 'collapse')!;
+        if (!move) continue;
+        assert.ok(move.t1 <= fall.t0, `${seed} ${scn} ${JSON.stringify(o)} #${id}`); assert.equal(move.gait, 'walk');
+        if (!o.reduced) { assert.equal(move.ease, 'out'); assert.ok(move.t1 <= fall.t0 - .05 + 1e-9); }
+        if (o.speed !== 4 && !o.reduced) assert.ok(fall.t0 >= .62); // 倒下仍按原规则：不早于 .62，演完自己最后一个动作之后
+        checked++;
+      } });
+  }
+  assert.ok(checked > 0);
+});

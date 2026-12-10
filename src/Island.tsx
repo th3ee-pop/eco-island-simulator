@@ -50,7 +50,7 @@ export default function Island(props:IslandProps){
   const terrain=buildTerrain(fibre);scene.add(terrain.group);const discs=terrain.cellDiscs;
   const sea=buildSea(camera);scene.add(sea.mesh);
   const ponds=buildPonds();scene.add(ponds.group);
-  const tags=new Tags(host,scene);
+  const tags=new Tags(host,scene,reduced);
   const loader=new GLTFLoader();let disposed=false,actors:Actors|null=null,templates:GLTF[]=[];
   const asset=(name:string)=>loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}`);
   Promise.all([asset('Deer.gltf'),asset('Wolf.gltf')]).then(([deer,wolf])=>{templates=[deer,wolf];if(disposed)return;actors=new Actors(scene,{deer,wolf},reduced);setStatus('');}).catch(()=>{if(!disposed)setStatus('动物模型未能载入。请检查本地模型文件，然后刷新页面。');});
@@ -89,9 +89,10 @@ export default function Island(props:IslandProps){
    if(scenery&&lastMeadow!==s){lastMeadow=s;scenery.setMeadows(s);}// 蝴蝶每轮按快照换地块
    if(actors&&lastShown!==s){// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
     const o={speed:p.speed,reduced,sources:p.sources};
+    tags.release(now);// 上一张静止画面留着的纸签开始淡出
     if(p.previous&&shouldAnimate(lastShown,p.previous,s)){const script=directRound(p.previous,s,o);actors.play(script,p.previous,s,now);round={script,start:now,quick:p.speed===4||reduced};tags.show(script.tags,s.cells,now,script.durationMs);}
     else{const still=stillFrame(p.previous,s,o);actors.jump(still,s,now,p.previous);round=null;lastGrass=null;
-     tags.clear();tags.show(still.tags.map(t=>({...t,t:0})),s.cells,now,still.durationMs);}// 切镜（含回看跳转）：当轮纸签立即出现
+     tags.clear();tags.show(still.tags.map(t=>({...t,t:0})),s.cells,now,still.durationMs,true);}// 切镜（含回看跳转）：当轮纸签立即出现，一直留到画面换到别的快照
     lastShown=s;
    }
    weather(now,s,p.previous);
@@ -121,12 +122,14 @@ export default function Island(props:IslandProps){
   const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);tags.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();
   // 自动降级：帧时持续超预算就依次降分辨率、关阴影、草丛减半、简化海面（只降不升）
   function degrade(level:Level){console.info(`[quality] level ${level}`);
-   if(level===1)renderer.setPixelRatio(Math.min(devicePixelRatio,2)*.75);
+   if(level===1)renderer.setPixelRatio(Math.min(devicePixelRatio,1.7)*.75);// 与启动时同一上限，第 1 级真正降到 .75
    else if(level===2){renderer.shadowMap.enabled=false;scene.traverse(o=>{if(!(o instanceof T.Mesh||o instanceof T.Points||o instanceof T.Line))return;
     for(const m of Array.isArray(o.material)?o.material:[o.material])m.needsUpdate=true;if(o instanceof T.Mesh&&o.customDepthMaterial)o.customDepthMaterial.needsUpdate=true;});}
    else if(level===3)vegetation?.setDensityScale(.5);
    else if(level===4)sea.setSimple(true);}
   let frame=0,lastFrame=performance.now(),time=0;
+  // 从后台切回前台：重新开始降级统计窗口，并把上一帧时间设为现在，免得第一帧拿到一个过时的 60 毫秒
+  const onVisible=()=>{if(document.hidden)return;const now=performance.now();governor.reset(now);lastFrame=now;};document.addEventListener('visibilitychange',onVisible);
   const tick=()=>{frame=requestAnimationFrame(tick);const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.06);lastFrame=now;if(document.hidden)return;
    const level=governor.sample(dt*1000,now);if(level!==null)degrade(level);// 后台时不采样
    const p=current.current;
@@ -136,7 +139,7 @@ export default function Island(props:IslandProps){
    if(!reduced)time+=dt;sea.update(time);ponds.update(time);scenery?.update(time,dt,reduced);
    controls.update();renderer.render(scene,camera);tags.render(camera,now);
   };tick();
-  return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();
+  return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();document.removeEventListener('visibilitychange',onVisible);
    renderer.domElement.removeEventListener('pointerdown',onDown);renderer.domElement.removeEventListener('pointermove',onMove);renderer.domElement.removeEventListener('pointerleave',onLeave);renderer.domElement.removeEventListener('pointerup',onUp);
    const gs=new Set<T.BufferGeometry>(),ms=new Set<T.Material>();
    const collect=(root:T.Object3D)=>root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points||o instanceof T.Line){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}

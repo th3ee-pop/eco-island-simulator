@@ -9,7 +9,8 @@ export type Speed = 1 | 2 | 4;
 export interface DirectOptions { speed: Speed; reduced: boolean; sources: number[] } // sources = 水源点所在地块 id
 export type Act = 'move' | 'graze' | 'browse' | 'drink' | 'lunge' | 'strike' | 'feed' | 'return' | 'startle' | 'collapse' | 'appear';
 export type Gait = 'walk' | 'trot' | 'gallop';
-export interface Beat { id: number; act: Act; t0: number; t1: number; from?: Point; to?: Point; gait?: Gait; face?: Point }
+// ease：'out' 表示这段移动越走越慢（饿死的动物）；不写就是匀速
+export interface Beat { id: number; act: Act; t0: number; t1: number; from?: Point; to?: Point; gait?: Gait; face?: Point; ease?: 'out' }
 export interface GrassTween { cell: number; before: number; regrown: number; after: number }
 export type TagKind = 'kill' | 'starve' | 'birth';
 export interface Tag { cell: number; kind: TagKind; count: number; t: number }
@@ -38,6 +39,7 @@ const FEED: [number, number] = [.8, 1.25], RETURN_OK: [number, number] = [1.25, 
 const LUNGE_MISS: [number, number] = [.64, .72], RETURN_MISS: [number, number] = [.72, .8], STARTLE: [number, number] = [.68, .78];
 const DRINK_WALK: [number, number] = [.64, .74], DRINK: [number, number] = [.74, .98];
 const QUICK_FALL: [number, number] = [.4, .5]; // 4 倍速与减少动效
+const WEAK_GAP = .05; // 饿死的动物停下到倒下之间至少隔这么久
 // 同一时刻开始的动作按这个顺序排（例如减少动效时移动和倒下都从 .4 开始，移动在前）
 const ACT_ORDER: Act[] = ['move', 'graze', 'browse', 'lunge', 'startle', 'strike', 'collapse', 'drink', 'feed', 'return', 'appear'];
 
@@ -47,6 +49,29 @@ const mul = (a: Point, k: number): Point => ({ x: a.x * k, z: a.z * k });
 function unit(v: Point, fallbackAngle: number): Point {
   const l = Math.hypot(v.x, v.z);
   return l > 1e-9 ? { x: v.x / l, z: v.z / l } : { x: Math.cos(fallbackAngle), z: Math.sin(fallbackAngle) };
+}
+
+export interface DrinkSpot { id: number; to: Point; face: Point } // to：池边站位；face：池塘中心
+
+/**
+ * 谁去喝水（导演和暂停时的待机共用这一条规则）：每个水源点在池塘所在地块及紧邻地块（网格距离 ≤ 1.05）的鹿里
+ * 按 random(…, 61) 取最多 3 只，第 k 只站 pondEdge(k)。本轮被扑的鹿、新生幼崽、本轮生了幼崽的父母（幼崽要出现在它身边）不去。
+ */
+export function drinkersFor(s: Snapshot, sources: number[]): DrinkSpot[] {
+  const { seed, round, cells, log } = s;
+  const skip = new Set<number>([...log.hunts.map(x => x.deer), ...log.births.map(b => b.child), ...log.births.map(b => b.parent)]);
+  const out: DrinkSpot[] = [];
+  for (const src of sources) {
+    const pond = cells[src];
+    if (!pond) continue;
+    s.animals
+      .filter(a => a.species === 'deer' && !skip.has(a.id))
+      .filter(a => distance(cells[a.cell], pond) <= 1.05)
+      .sort((a, b) => random(seed, round, a.id, 61) - random(seed, round, b.id, 61) || a.id - b.id)
+      .slice(0, 3)
+      .forEach((a, k) => { skip.add(a.id); out.push({ id: a.id, to: pondEdge(pond, k), face: cellCenter(pond) }); });
+  }
+  return out;
 }
 
 function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
@@ -67,14 +92,15 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
   for (const m of log.moves) cellAfter.set(m.id, m.to);
   const spot = (id: number) => standSpot(seed, id, cells[cellAfter.get(id)!], o.sources);
 
-  // 移动 [0, .4]
-  const hunters = new Set(log.hunts.map(x => x.wolf));
+  // 移动 [0, .4]；本轮饿死的动物一律慢走、越走越慢（ease 'out'），停下后才倒下
+  const hunters = new Set(log.hunts.map(x => x.wolf)), starving = new Set(log.starved);
   for (const m of log.moves) {
-    const sp = species.get(m.id);
-    const gait: Gait = sp === 'wolf' && hunters.has(m.id) ? 'trot' : 'walk';
-    const t0 = o.reduced ? MOVE_END : 0;
-    beat({ id: m.id, act: 'move', t0, t1: MOVE_END, from: standSpot(prev.seed, m.id, prev.cells[m.from], o.sources), to: standSpot(seed, m.id, cells[m.to], o.sources), gait });
-    touch(m.id, MOVE_END);
+    const sp = species.get(m.id), weak = starving.has(m.id);
+    const gait: Gait = sp === 'wolf' && hunters.has(m.id) && !weak ? 'trot' : 'walk';
+    // 4 倍速时倒下从 .4 开始：饿死的动物提前到 .35 停下；减少动效时移动照旧是零长度
+    const t1 = weak && !full && !o.reduced ? QUICK_FALL[0] - WEAK_GAP : MOVE_END, t0 = o.reduced ? t1 : 0;
+    beat({ id: m.id, act: 'move', t0, t1, from: standSpot(prev.seed, m.id, prev.cells[m.from], o.sources), to: standSpot(seed, m.id, cells[m.to], o.sources), gait, ...(weak && !o.reduced ? { ease: 'out' as const } : {}) });
+    touch(m.id, t1);
   }
 
   // 草量过渡
@@ -98,7 +124,6 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
   // 捕猎 [.62, .85]
   const deaths: Death[] = [];
   const killed = new Set(log.hunts.filter(x => x.success).map(x => x.deer));
-  const targets = new Set(log.hunts.map(x => x.deer));
   const startled = new Set<number>();
   const fall = (id: number, at: Point, t: [number, number], cause: Death['cause']) => {
     beat({ id, act: 'collapse', t0: t[0], t1: t[1], from: at, to: at });
@@ -143,22 +168,13 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
     fall(id, spot(id), full ? [t0, Math.round((t0 + DYING) * 1000) / 1000] : QUICK_FALL, 'starve');
   }
 
-  // 喝水（仅 1 倍速、不减少动效）：每个水源点取最多 3 只
+  // 喝水（仅 1 倍速、不减少动效）：每个水源点取最多 3 只，规则见 drinkersFor
   const drinkers = new Set<number>(), newborn = new Set(log.births.map(b => b.child));
   if (drinking) {
-    for (const src of o.sources) {
-      const pond = cells[src];
-      const near = next.animals
-        .filter(a => a.species === 'deer' && !targets.has(a.id) && !newborn.has(a.id) && !drinkers.has(a.id))
-        .filter(a => distance(cells[a.cell], pond) <= 1.05) // 网格距离：池塘所在地块及紧邻地块
-        .sort((a, b) => random(seed, round, a.id, 61) - random(seed, round, b.id, 61) || a.id - b.id)
-        .slice(0, 3);
-      near.forEach((a, k) => {
-        drinkers.add(a.id);
-        const edge = pondEdge(pond, k);
-        beat({ id: a.id, act: 'move', t0: DRINK_WALK[0], t1: DRINK_WALK[1], from: spot(a.id), to: edge, gait: 'walk' });
-        beat({ id: a.id, act: 'drink', t0: DRINK[0], t1: DRINK[1], from: edge, to: edge, face: cellCenter(pond) });
-      });
+    for (const d of drinkersFor(next, o.sources)) {
+      drinkers.add(d.id);
+      beat({ id: d.id, act: 'move', t0: DRINK_WALK[0], t1: DRINK_WALK[1], from: spot(d.id), to: d.to, gait: 'walk' });
+      beat({ id: d.id, act: 'drink', t0: DRINK[0], t1: DRINK[1], from: d.to, to: d.to, face: d.face });
     }
   }
 

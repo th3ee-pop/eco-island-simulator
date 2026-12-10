@@ -4,7 +4,7 @@ import { random } from '../simulation.ts';
 import type { Cell } from '../simulation.ts';
 import { cardMaterial, crossGeometry } from './art.ts';
 import type { CardName } from './art.ts';
-import { ISLETS, REEFS, cellCenter, cellsCenters, groundHeight, isletOutline, shoreDistanceField, terrainLayers } from './layout.ts';
+import { ISLETS, ISLET_MEADOW, ISLET_SAND_TOP, ISLET_TOP, REEFS, cellCenter, cellsCenters, groundHeight, isletOutline, shoreDistanceField, terrainLayers } from './layout.ts';
 import type { LayerName, Point } from './layout.ts';
 
 const TAU = Math.PI * 2;
@@ -94,8 +94,8 @@ export function buildTerrain(fibre: T.Texture): { group: T.Group; cellDiscs: T.M
     group.add(slab(l.outline, y0, l.top, cap(LAYER_COLORS[l.name]), side));
   });
   ISLETS.forEach((_, i) => {
-    group.add(slab(grow(isletOutline(i), ISLETS[i].center, SAND_GROW), SLAB_BOTTOM, .35, cap(LAYER_COLORS.sand), side));
-    group.add(slab(isletOutline(i, .62), .35, .6, cap(LAYER_COLORS.meadow), side));
+    group.add(slab(grow(isletOutline(i), ISLETS[i].center, SAND_GROW), SLAB_BOTTOM, ISLET_SAND_TOP, cap(LAYER_COLORS.sand), side));
+    group.add(slab(isletOutline(i, ISLET_MEADOW), ISLET_SAND_TOP, ISLET_TOP, cap(LAYER_COLORS.meadow), side));
   });
   const reef = cap('#a9a99d'), r = mulberry(17);
   for (const p of REEFS) {

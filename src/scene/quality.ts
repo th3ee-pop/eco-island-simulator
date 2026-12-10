@@ -9,9 +9,15 @@ export class Governor {
   private sum = 0;
   private count = 0;
 
-  constructor(windowMs = 2000, budgetMs = 33.3) {
+  // 预算 37 毫秒：锁在 30 帧（每帧约 33.4 毫秒）的会话达标，不该被降级
+  constructor(windowMs = 2000, budgetMs = 37) {
     this.windowMs = windowMs;
     this.budgetMs = budgetMs;
+  }
+
+  /** 从 nowMs 重新开始一个统计窗口（例如页面从后台切回前台时），之前累计的帧不再计入。 */
+  reset(nowMs: number): void {
+    this.start = nowMs; this.sum = 0; this.count = 0;
   }
 
   /** 记一帧。窗口满 windowMs 时结算一次：平均帧时超预算就降一级并返回新级别，否则返回 null；只降不升，到 4 为止。 */

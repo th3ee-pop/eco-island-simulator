@@ -2,11 +2,11 @@
 import * as T from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { distance, random } from '../simulation.ts';
+import { random } from '../simulation.ts';
 import type { Snapshot, Species } from '../simulation.ts';
-import type { Activity, Beat, RoundScript, TimedBeat } from './director.ts';
-import { juvenileScale, schedule } from './director.ts';
-import { cellCenter, groundHeight, pondEdge, standSpot } from './layout.ts';
+import type { Activity, Beat, DrinkSpot, RoundScript, TimedBeat } from './director.ts';
+import { drinkersFor, juvenileScale, schedule } from './director.ts';
+import { groundHeight, standSpot } from './layout.ts';
 import type { Point } from './layout.ts';
 
 const PAPER_COLORS: Record<string, string> = { Main: '#d79b5e', Main_Light: '#f5e4c4', Main_Dark: '#a9713f', Hooves: '#5a4030', Nose: '#2c2a2a', Eye_Black: '#2a221c', Eyes_Black: '#2a221c', Eye_White: '#fff', Eye_Lighter: '#d79b5e' };
@@ -27,7 +27,6 @@ interface Actor {
   grow: Grow | null; dead: boolean; fade: Fade | null; drinking: boolean;
   hold: boolean; // 刚演完 strike：在下一拍开始前保持 Attack，不淡回 Idle
 }
-interface DrinkSpot { id: number; to: Point; face: Point }
 
 /** 动作对应的动画片段与播放速度。 */
 function clipFor(b: Beat): [string, number] {
@@ -39,23 +38,6 @@ function clipFor(b: Beat): [string, number] {
     case 'collapse': return ['Death', 1];
     default: return ['Idle', 1];
   }
-}
-
-/** 暂停时去喝水的鹿：与导演同一规则（每个水源点最多 3 只，按 random(…, 61) 排序，第 k 只站 pondEdge(k)）。 */
-function drinkers(s: Snapshot, sources: number[]): DrinkSpot[] {
-  const targets = new Set(s.log.hunts.map(x => x.deer)), newborn = new Set(s.log.births.map(b => b.child));
-  const chosen = new Set<number>(), out: DrinkSpot[] = [];
-  for (const src of sources) {
-    const pond = s.cells[src];
-    if (!pond) continue;
-    s.animals
-      .filter(a => a.species === 'deer' && !targets.has(a.id) && !newborn.has(a.id) && !chosen.has(a.id))
-      .filter(a => distance(s.cells[a.cell], pond) <= 1.05)
-      .sort((a, b) => random(s.seed, s.round, a.id, 61) - random(s.seed, s.round, b.id, 61) || a.id - b.id)
-      .slice(0, 3)
-      .forEach((a, k) => { chosen.add(a.id); out.push({ id: a.id, to: pondEdge(pond, k), face: cellCenter(pond) }); });
-  }
-  return out;
 }
 
 export class Actors {
@@ -237,7 +219,10 @@ export class Actors {
     if (b && b.start <= now) {
       if (a.beat !== b) this.begin(a, b);
       if (MOVING.has(b.act) && b.to) {
-        const k = this.reduced ? 1 : Math.min(1, (now - b.start) / (b.end - b.start));
+        const u = this.reduced ? 1 : Math.min(1, (now - b.start) / (b.end - b.start));
+        // ease 'out'（饿死的动物）：越走越慢，腿也跟着慢下来
+        const k = b.ease === 'out' ? 1 - (1 - u) * (1 - u) : u;
+        if (b.ease === 'out' && a.action?.getClip().name === 'Walk') a.action.timeScale = Math.max(.3, 1 - u);
         this.place(a, a.fx + (b.to.x - a.fx) * k, a.fz + (b.to.z - a.fz) * k);
       }
       const look = b.act === 'move' ? b.to : b.face ?? b.to;
@@ -276,7 +261,7 @@ export class Actors {
     // 减少动效时不演喝水（与导演一致：drinking = 1 倍速且不减少动效）
     if (!allow || this.reduced || !sources.length) { this.stopDrinking(); this.drinkFor = null; return; }
     if (this.drinkFor !== s || this.drinkSources !== sources) {
-      this.stopDrinking(); this.drinkFor = s; this.drinkSources = sources; this.drinkPlan = drinkers(s, sources);
+      this.stopDrinking(); this.drinkFor = s; this.drinkSources = sources; this.drinkPlan = drinkersFor(s, sources);
     }
     for (const p of this.drinkPlan) {
       const a = this.actors.get(p.id);

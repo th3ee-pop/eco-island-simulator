@@ -69,13 +69,16 @@ export const ISLETS: { center: Point; r: number }[] = [
   { center: { x: 8, z: 27 }, r: 2.2 },
 ];
 const ISLET_PHASE = [1, 2, 3];
-const ISLET_TOP = .35;
+// 小岛两层纸板（terrain.ts 按这里的数值搭）：整个轮廓是沙滩，顶面 .35；中间缩到 .62 的一圈是草地，顶面 .6
+export const ISLET_SAND_TOP = .35, ISLET_TOP = .6, ISLET_MEADOW = .62;
 export function isletOutline(i: number, scale = 1): Point[] {
   const s = ISLETS[i];
   return blob(s.center.x, s.center.z, s.r * scale, ISLET_PHASE[i]);
 }
 let isletCache: Point[][] | undefined;
 const isletOutlines = () => (isletCache ??= ISLETS.map((_, i) => isletOutline(i)));
+let meadowCache: Point[][] | undefined;
+const isletMeadows = () => (meadowCache ??= ISLETS.map((_, i) => isletOutline(i, ISLET_MEADOW)));
 
 export const REEFS: Point[] = [
   { x: 29, z: 3 }, { x: 30.5, z: 5 }, { x: -20, z: -24 }, { x: -22, z: -25.5 }, { x: -4, z: -28 },
@@ -97,7 +100,8 @@ export const CAMP: { tent: Point; fire: Point; pierFrom: Point; pierTo: Point; c
 export function groundHeight(p: Point): number {
   let h = 0;
   for (const l of terrainLayers()) if (l.top > h && inside(p, l.outline)) h = l.top;
-  if (h < ISLET_TOP && isletOutlines().some(o => inside(p, o))) h = ISLET_TOP;
+  if (h < ISLET_TOP && isletMeadows().some(o => inside(p, o))) h = ISLET_TOP;
+  else if (h < ISLET_SAND_TOP && isletOutlines().some(o => inside(p, o))) h = ISLET_SAND_TOP;
   return h;
 }
 
