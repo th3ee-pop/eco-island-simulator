@@ -13,6 +13,11 @@ export interface Beat { id: number; act: Act; t0: number; t1: number; from?: Poi
 export interface GrassTween { cell: number; before: number; regrown: number; after: number }
 export type TagKind = 'kill' | 'starve' | 'birth';
 export interface Tag { cell: number; kind: TagKind; count: number; t: number }
+const TAG_LABEL: Record<TagKind, string> = { kill: '捕食', starve: '饿死', birth: '出生' };
+/** 纸签文字：同一地块同类多于 1 个时写成「饿死 ×3」，只有 1 个时只写类别。 */
+export function tagText(t: Pick<Tag, 'kind' | 'count'>): string {
+  return t.count > 1 ? `${TAG_LABEL[t.kind]} ×${t.count}` : TAG_LABEL[t.kind];
+}
 export interface Death { id: number; species: 'deer' | 'wolf'; at: Point; t: number; cause: 'hunt' | 'starve' }
 export type Activity = 'graze' | 'browse' | 'drink' | 'chase' | 'startle' | 'newborn' | 'idle';
 export interface RoundScript {
@@ -202,6 +207,15 @@ export function stillFrame(prev: Snapshot | null, next: Snapshot, o: DirectOptio
   }
   const script = plan(prev, next, o);
   return { ...script, beats: [], grass };
+}
+
+/**
+ * 天气过渡的时间窗 [开始, 结束]（毫秒，与 start 同一时钟）：只有刚开演的一轮、且天气变了或上一段过渡还没走完（prevEnd > start）时，
+ * 才在这一轮的 .85–1 段过渡；否则返回 null（天气没变就不动，切镜直接到位）。
+ */
+export function weatherWindow(played: { start: number; durationMs: number } | null, from: Snapshot['weather'], to: Snapshot['weather'], prevEnd: number): [number, number] | null {
+  if (!played || (from === to && prevEnd <= played.start)) return null;
+  return [played.start + .85 * played.durationMs, played.start + played.durationMs];
 }
 
 export function shouldAnimate(lastShown: Snapshot | null, previous: Snapshot | null, next: Snapshot): boolean {

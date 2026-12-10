@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { advance, createWorld, distance, simulate } from '../simulation.ts';
 import type { Scenario, Snapshot } from '../simulation.ts';
 import { animalSpot } from './layout.ts';
-import { directRound, grassAt, juvenileScale, schedule, shouldAnimate, stillFrame } from './director.ts';
+import { directRound, grassAt, juvenileScale, schedule, shouldAnimate, stillFrame, tagText, weatherWindow } from './director.ts';
 import type { Act, Speed, TagKind } from './director.ts';
 
 const run = (h: Snapshot[], o = {speed:1 as Speed, reduced:false, sources:[] as number[]}) => h.slice(1).map((s,i) => directRound(h[i], s, o));
@@ -138,4 +138,20 @@ test('成功的扑击不会让狼离猎物更远（贴身时原地扑）', () =>
     }
   });
   assert.ok(checked > 0); assert.ok(near > 0);
+});
+
+test('纸签文字：同类多于 1 个写成「×N」，1 个只写类别', () => {
+  assert.equal(tagText({kind:'starve', count:3}), '饿死 ×3');
+  assert.equal(tagText({kind:'kill', count:2}), '捕食 ×2');
+  assert.equal(tagText({kind:'birth', count:1}), '出生');
+  assert.equal(tagText({kind:'starve', count:1}), '饿死');
+});
+
+test('天气只在变化（或上一段过渡没走完）时于一轮的 .85–1 段过渡', () => {
+  const played = {start:1000, durationMs:4000};
+  assert.equal(weatherWindow(played, 'sun', 'sun', 0), null);          // 天气没变：不过渡
+  assert.equal(weatherWindow(played, 'rain', 'rain', 1000), null);     // 上一段恰好在这一轮开演时走完
+  assert.deepEqual(weatherWindow(played, 'sun', 'drought', 0), [4400, 5000]);
+  assert.deepEqual(weatherWindow(played, 'drought', 'drought', 1200), [4400, 5000]); // 上一段没走完：从当前画面接着过渡
+  assert.equal(weatherWindow(null, 'sun', 'rain', 0), null);           // 切镜：直接到位
 });

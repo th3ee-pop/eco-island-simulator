@@ -169,6 +169,7 @@ export function buildScenery(cards: Record<CardName, T.Texture>, fibre: T.Textur
     }
     rainAttr.needsUpdate = true;
   }
+  const wrap = (v: number) => ((v + CLOUD_HALF) % (2 * CLOUD_HALF) + 2 * CLOUD_HALF) % (2 * CLOUD_HALF) - CLOUD_HALF; // 云影出界后从另一边绕回
   function ambient(t: number, dt: number, snap: boolean) {
     for (const b of birds) {
       const a = b.a0 + t * b.speed, dir = Math.sign(b.speed), flap = Math.sin(t * 7 + b.a0 * 3) * .55;
@@ -186,7 +187,6 @@ export function buildScenery(cards: Record<CardName, T.Texture>, fibre: T.Textur
       const flap = .25 + .9 * Math.abs(Math.sin(t * 14 + f.ph)); f.r.rotation.z = flap; f.l.rotation.z = -flap;
     }
     for (const c of clouds) {
-      const wrap = (v: number) => ((v + CLOUD_HALF) % (2 * CLOUD_HALF) + 2 * CLOUD_HALF) % (2 * CLOUD_HALF) - CLOUD_HALF;
       const x = wrap(c.x0 + t * c.speed), z = wrap(c.z0 + t * c.speed * .35);
       c.m.position.x = x; c.m.position.z = z;
       (c.m.material as T.MeshBasicMaterial).opacity = .12 * (1 - T.MathUtils.smoothstep(Math.max(Math.abs(x), Math.abs(z)), CLOUD_HALF - 10, CLOUD_HALF));

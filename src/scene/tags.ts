@@ -2,17 +2,13 @@
 import * as T from 'three';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Cell } from '../simulation.ts';
-import type { Tag, TagKind } from './director.ts';
+import { tagText } from './director.ts';
+import type { Tag } from './director.ts';
 import { cellCenter, groundHeight } from './layout.ts';
 
-const LABEL: Record<TagKind, string> = { kill: '捕食', starve: '饿死', birth: '出生' };
 const LIFT = 2.2, RISE_PX = 10;
 const TAG_H = 22, GAP = 4; // 与 style.css 里 .paper-tag 的固定高度一致；同一地块的纸签在屏幕上按 (高 + 4px) 往上错开
 
-/** 纸签文字：同一地块同类多于 1 个时写成「饿死 ×3」。 */
-export function tagText(t: Pick<Tag, 'kind' | 'count'>): string {
-  return t.count > 1 ? `${LABEL[t.kind]} ×${t.count}` : LABEL[t.kind];
-}
 
 interface Live { obj: CSS2DObject; inner: HTMLElement; cell: number; slot: number; at: number; end: number; fadeIn: number; fadeOut: number; style: string }
 

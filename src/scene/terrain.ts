@@ -41,7 +41,14 @@ export function buildSky(scene: T.Scene): { setSky(top: T.Color, mid: T.Color, b
   paint(...SKY);
   const bg = new T.CanvasTexture(sky); bg.colorSpace = T.SRGBColorSpace;
   scene.background = bg; scene.fog = new T.Fog('#cdeae6', 60, 170);
-  return { setSky(top, mid, bottom) { paint(`#${top.getHexString()}`, `#${mid.getHexString()}`, `#${bottom.getHexString()}`); bg.needsUpdate = true; } };
+  let painted = SKY.join();
+  return {
+    setSky(top, mid, bottom) { // 颜色没变就不重画、不重新上传
+      const c = [top, mid, bottom].map(x => `#${x.getHexString()}`), key = c.join();
+      if (key === painted) return;
+      painted = key; paint(c[0], c[1], c[2]); bg.needsUpdate = true;
+    },
+  };
 }
 
 /** 沿轮廓挤出一块纸板：顶面 + 侧面两种材质，底面 y0，顶面 y1。 */

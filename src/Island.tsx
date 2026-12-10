@@ -5,7 +5,7 @@ import {GLTFLoader,type GLTF} from 'three/addons/loaders/GLTFLoader.js';
 import {type Snapshot,type Tool} from './simulation';
 import {SKY,buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terrain';
 import {Actors} from './scene/actors';
-import {directRound,grassAt,shouldAnimate,stillFrame,type Activity,type RoundScript} from './scene/director';
+import {directRound,grassAt,shouldAnimate,stillFrame,weatherWindow,type Activity,type RoundScript} from './scene/director';
 import {toolFootprint} from './scene/layout';
 import {loadCards,type CardName} from './scene/art';
 import {buildVegetation} from './scene/vegetation';
@@ -29,6 +29,11 @@ const LOOKS:Record<Snapshot['weather'],Look>={
  drought:look('#ffd9a0',3.4,'#fff4dc','#857a45',2.5,'#e6dcc0',60,[1.04,1,.9],0,[.9,1,1]),
  rain:look('#dce8f4',2.9,'#e2edf3','#3f5c58',2.1,'#bfd0d4',40,[.84,.88,.92],1,[.75,.95,1]),
 };
+/** 把 a、b 两种天气按 k 混合写进 out（原地改写，不新建对象）；mixLook(out,x,x,0) 就是复制 x。 */
+function mixLook(out:Look,a:Look,b:Look,k:number):Look{const mix=(x:number,y:number)=>x+(y-x)*k;
+ out.sun.lerpColors(a.sun,b.sun,k);out.sunI=mix(a.sunI,b.sunI);out.sky.lerpColors(a.sky,b.sky,k);out.ground.lerpColors(a.ground,b.ground,k);out.hemiI=mix(a.hemiI,b.hemiI);
+ out.fog.lerpColors(a.fog,b.fog,k);out.near=mix(a.near,b.near);out.tint.lerpVectors(a.tint,b.tint,k);out.rain=mix(a.rain,b.rain);out.bg.forEach((c,i)=>c.lerpColors(a.bg[i],b.bg[i],k));return out;}
+const blankLook=():Look=>mixLook({sun:new T.Color(),sunI:0,sky:new T.Color(),ground:new T.Color(),hemiI:0,fog:new T.Color(),near:0,tint:new T.Vector3(),rain:0,bg:SKY.map(()=>new T.Color())},LOOKS.sun,LOOKS.sun,0);
 export default function Island(props:IslandProps){
  const mount=useRef<HTMLDivElement>(null),current=useRef(props);current.current=props;
  const [status,setStatus]=useState('正在搭建岛屿…');
@@ -58,17 +63,22 @@ export default function Island(props:IslandProps){
   // 正在演的一轮：植被跟着它的时间表先被吃、再长回；grassBuf 每帧复用
   let round:{script:RoundScript;start:number;quick:boolean}|null=null;const grassBuf:number[]=[];
   // 天气：演出时在一轮的 .85–1 段从上一轮的天气过渡到这一轮；切镜（或模型未载入）时直接到位
-  const fog=scene.fog as T.Fog,tint=new T.Vector3(),atmo={fog:fog.color,near:fog.near,far:fog.far,tint},bg=SKY.map(c=>new T.Color(c));
-  let wFrom:Snapshot['weather']='sun',wTo:Snapshot['weather']='sun',wT0=0,wT1=0,wSnap:Snapshot|null=null,wK=-1,rainNow=0;
-  function blend(a:Look,b:Look,k:number){const mix=(x:number,y:number)=>x+(y-x)*k;
-   sun.color.lerpColors(a.sun,b.sun,k);sun.intensity=mix(a.sunI,b.sunI);hemi.color.lerpColors(a.sky,b.sky,k);hemi.groundColor.lerpColors(a.ground,b.ground,k);hemi.intensity=mix(a.hemiI,b.hemiI);
-   fog.color.lerpColors(a.fog,b.fog,k);fog.near=atmo.near=mix(a.near,b.near);tint.lerpVectors(a.tint,b.tint,k);sea.setAtmosphere(atmo);ponds.setTint(tint);
-   rainNow=mix(a.rain,b.rain);sea.setRain(rainNow);ponds.setRain(rainNow);scenery?.setRain(rainNow);
-   bg.forEach((c,i)=>c.lerpColors(a.bg[i],b.bg[i],k));sky.setSky(bg[0],bg[1],bg[2]);}
+  // cur 是此刻画面上的天气；from 是这次过渡的起点（开始过渡时从 cur 复制，所以上一段没走完也能接着过渡，不会跳）
+  const fog=scene.fog as T.Fog,atmo={fog:fog.color,near:fog.near,far:fog.far,tint:new T.Vector3()};
+  const cur=blankLook(),from=blankLook();
+  let wTo:Snapshot['weather']='sun',wT0=0,wT1=0,wSnap:Snapshot|null=null,wK=-1,rainNow=0;
+  function apply(l:Look){
+   sun.color.copy(l.sun);sun.intensity=l.sunI;hemi.color.copy(l.sky);hemi.groundColor.copy(l.ground);hemi.intensity=l.hemiI;
+   fog.color.copy(l.fog);fog.near=atmo.near=l.near;atmo.tint.copy(l.tint);sea.setAtmosphere(atmo);ponds.setTint(atmo.tint);
+   rainNow=l.rain;sea.setRain(rainNow);ponds.setRain(rainNow);scenery?.setRain(rainNow);sky.setSky(l.bg[0],l.bg[1],l.bg[2]);}
   function weather(now:number,s:Snapshot,prev:Snapshot|null){
    if(wSnap!==s){wSnap=s;const r=round&&round.start===now&&prev?round.script:null;// 本帧刚开演的一轮
-    wFrom=r?prev!.weather:s.weather;wTo=s.weather;wT0=r?now+.85*r.durationMs:0;wT1=r?now+r.durationMs:0;wK=-1;}
-   const k=wT1>wT0?T.MathUtils.smoothstep(now,wT0,wT1):1;if(k===wK)return;wK=k;blend(LOOKS[wFrom],LOOKS[wTo],k);}
+    // 只有天气真的变了（或上一段过渡还没走完）才在 .85–1 段过渡；天气没变就什么都不做；切镜直接到位
+    const w=weatherWindow(r&&{start:now,durationMs:r.durationMs},prev?.weather??s.weather,s.weather,wT1);
+    if(w){mixLook(from,cur,cur,0);[wT0,wT1]=w;wK=-1;}
+    else if(wTo!==s.weather||wK!==1){wT0=wT1=0;wK=-1;}
+    wTo=s.weather;}
+   const k=wT1>wT0?T.MathUtils.smoothstep(now,wT0,wT1):1;if(k===wK)return;wK=k;apply(mixLook(cur,from,LOOKS[wTo],k));}
   function sync(now:number){const p=current.current,s=p.snapshot;
    ponds.set(p.sources,s.cells);
    if(vegetation){const k=p.sources.join(',');if(k!==lastPonds){lastPonds=k;vegetation.setPonds(p.sources);}}// 水源点地块上的花草挪到池塘外圈
