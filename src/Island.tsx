@@ -7,6 +7,9 @@ import {buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terr
 import {Actors} from './scene/actors';
 import {directRound,shouldAnimate,stillFrame,type Activity} from './scene/director';
 import {toolFootprint} from './scene/layout';
+import {loadCards,type CardName} from './scene/art';
+import {buildVegetation} from './scene/vegetation';
+import {buildScenery} from './scene/scenery';
 export interface IslandProps {
  snapshot:Snapshot;previous:Snapshot|null;sources:number[];
  speed:1|2|4;playing:boolean;
@@ -33,10 +36,17 @@ export default function Island(props:IslandProps){
   const loader=new GLTFLoader();let disposed=false,actors:Actors|null=null,templates:GLTF[]=[];
   const asset=(name:string)=>loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}`);
   Promise.all([asset('Deer.gltf'),asset('Wolf.gltf')]).then(([deer,wolf])=>{templates=[deer,wolf];if(disposed)return;actors=new Actors(scene,{deer,wolf},reduced);setStatus('');}).catch(()=>{if(!disposed)setStatus('动物模型未能载入。请检查本地模型文件，然后刷新页面。');});
-  let lastShown:Snapshot|null=null,lastWeather:Snapshot|null=null,lastView=-1;
+  // 卡片贴图载入后再建植被和布景；卸载早于载入完成时只释放贴图
+  let cards:Record<CardName,T.Texture>|null=null,vegetation:ReturnType<typeof buildVegetation>|null=null,scenery:ReturnType<typeof buildScenery>|null=null;
+  loadCards().then(c=>{if(disposed){Object.values(c).forEach(t=>t.dispose());return;}
+   cards=c;vegetation=buildVegetation(c,current.current.snapshot.cells);scenery=buildScenery(c,fibre);scene.add(vegetation.group,scenery.group);ponds.addReeds(c);
+  }).catch(e=>console.error('纸板卡片未能载入',e));
+  let lastShown:Snapshot|null=null,lastWeather:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastSky:Snapshot['weather']|null=null;
   function sync(now:number){const p=current.current,s=p.snapshot;
    ponds.set(p.sources,s.cells);
    if(lastWeather!==s){lastWeather=s;sun.color.set(s.weather==='drought'?'#ffd79c':s.weather==='rain'?'#ddeafa':'#fff0cb');sun.intensity=s.weather==='rain'?2:3.4;}
+   if(vegetation&&lastGrass!==s){lastGrass=s;vegetation.setGrass(s.cells.map(c=>c.grass),s.weather);}// 任务 7 会改成按时间表渐变
+   if(scenery&&lastSky!==s.weather){lastSky=s.weather;scenery.setWeather(s.weather,reduced);}
    if(!actors||lastShown===s)return;// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
    const o={speed:p.speed,reduced,sources:p.sources};
    if(p.previous&&shouldAnimate(lastShown,p.previous,s))actors.play(directRound(p.previous,s,o),p.previous,s,now);
@@ -68,17 +78,19 @@ export default function Island(props:IslandProps){
    actors?.update(now,dt,{allowDrink:!p.playing&&p.speed===1,sources:p.sources,snapshot:p.snapshot});// 先 update：让 actors 拿到本帧的水源点，再由 sync 摆位置
    sync(now);highlight();
    if(lastView!==p.view){lastView=p.view;camera.position.set(...VIEWS[lastView%2]);controls.target.set(0,0,0);}
-   if(!reduced)time+=dt;sea.update(time);ponds.update(time);
+   if(!reduced)time+=dt;sea.update(time);ponds.update(time);scenery?.update(time,dt,reduced);
    rain.visible=!reduced&&p.snapshot.weather==='rain';if(rain.visible){for(let i=0;i<rainCount;i++){rainPos[i*3+1]-=dt*9;if(rainPos[i*3+1]<0)rainPos[i*3+1]=18;}rainGeo.attributes.position.needsUpdate=true;}
    controls.update();renderer.render(scene,camera);
   };tick();
   return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();
    renderer.domElement.removeEventListener('pointerdown',onDown);renderer.domElement.removeEventListener('pointermove',onMove);renderer.domElement.removeEventListener('pointerleave',onLeave);renderer.domElement.removeEventListener('pointerup',onUp);
    const gs=new Set<T.BufferGeometry>(),ms=new Set<T.Material>();
-   const collect=(root:T.Object3D)=>root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}});
+   const collect=(root:T.Object3D)=>root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}
+    if(o instanceof T.Mesh&&o.customDepthMaterial)ms.add(o.customDepthMaterial);if(o instanceof T.InstancedMesh)o.dispose();});
    collect(scene);for(const g of templates)collect(g.scene);// 模板与克隆共用几何体；模板自带的原始材质也一并释放
    actors?.dispose();sea.dispose();ponds.dispose();
    gs.forEach(g=>g.dispose());ms.forEach(m=>{Object.values(m).forEach(v=>{if(v instanceof T.Texture)v.dispose();});m.dispose();});
+   if(cards)Object.values(cards).forEach(t=>t.dispose());
    fibre.dispose();if(scene.background instanceof T.Texture)scene.background.dispose();
    renderer.dispose();host.replaceChildren();};
  },[]);

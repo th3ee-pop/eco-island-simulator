@@ -1,6 +1,9 @@
 // 纸板地形、天空、着色器海水与水源点池塘（依赖 three，可访问 DOM）。
 import * as T from 'three';
+import { random } from '../simulation.ts';
 import type { Cell } from '../simulation.ts';
+import { cardMaterial, crossGeometry } from './art.ts';
+import type { CardName } from './art.ts';
 import { ISLETS, REEFS, cellCenter, cellsCenters, groundHeight, isletOutline, shoreDistanceField, terrainLayers } from './layout.ts';
 import type { LayerName, Point } from './layout.ts';
 
@@ -157,28 +160,46 @@ export function buildSea(camera: T.Camera): { mesh: T.Mesh; update(t: number): v
   };
 }
 
-/** 水源点池塘：奶白纸边 + 带涟漪的水面，中心为水源点地块的 cellCenter。 */
-export function buildPonds(): { group: T.Group; set(sources: number[], cells: Cell[]): void; update(t: number): void; dispose(): void } {
+/** 水源点池塘：奶白纸边 + 带涟漪的水面，中心为水源点地块的 cellCenter；卡片载入后 addReeds 给每个池塘边加 6 丛芦苇。 */
+export function buildPonds(): {
+  group: T.Group; set(sources: number[], cells: Cell[]): void; addReeds(cards: Record<CardName, T.Texture>): void; update(t: number): void; dispose(): void;
+} {
   const group = new T.Group(), uniforms = { uTime: { value: 0 } };
   const water = new T.ShaderMaterial({ vertexShader: WVERT, fragmentShader: POND_FRAG, uniforms, transparent: true, depthWrite: false });
   const waterGeo = new T.CircleGeometry(1.55, 40).rotateX(-Math.PI / 2);
   const rimCap = new T.MeshLambertMaterial({ color: '#fbf8ee' }), rimSide = new T.MeshLambertMaterial({ color: '#f7f0de' });
   const rimGeo = slab(circle({ x: 0, z: 0 }, 1.9, 40, .03, .6), 0, .05, rimCap, rimSide).geometry;
-  let key = '';
+  let key = '', shown: [number[], Cell[]] | null = null, reed: ReturnType<typeof cardMaterial> | null = null, reedGeo: T.BufferGeometry | null = null;
+  function build(sources: number[], cells: Cell[]) {
+    group.clear();
+    for (const id of new Set(sources)) {
+      const c = cells[id]; if (!c) continue;
+      const p = cellCenter(c), y = groundHeight(p);
+      const rim = new T.Mesh(rimGeo, [rimCap, rimSide]); rim.position.set(p.x, y + .01, p.z); rim.receiveShadow = true;
+      const pond = new T.Mesh(waterGeo, water); pond.position.set(p.x, y + .075, p.z); pond.renderOrder = 2;
+      group.add(rim, pond);
+      if (!reed || !reedGeo) continue;
+      // 芦苇两两一组，夹在三个饮水点（pondEdge 的角度 k·120°+0.4）之间，不挡动物喝水
+      for (let k = 0; k < 6; k++) {
+        const a = Math.floor(k / 2) * TAU / 3 + .4 + TAU / 6 + (k % 2 ? .32 : -.32), s = .95 + .3 * random(11, id, k, 0);
+        const m = new T.Mesh(reedGeo, reed.material); m.customDepthMaterial = reed.depth; m.receiveShadow = true;
+        m.position.set(p.x + 1.82 * Math.cos(a), y + .05, p.z + 1.82 * Math.sin(a)); m.rotation.y = random(11, id, k, 1) * TAU; m.scale.setScalar(s);
+        group.add(m);
+      }
+    }
+  }
   return {
     group,
     set(sources, cells) {
-      const k = sources.join(','); if (k === key) return; key = k;
-      group.clear();
-      for (const id of new Set(sources)) {
-        const c = cells[id]; if (!c) continue;
-        const p = cellCenter(c), y = groundHeight(p);
-        const rim = new T.Mesh(rimGeo, [rimCap, rimSide]); rim.position.set(p.x, y + .01, p.z); rim.receiveShadow = true;
-        const pond = new T.Mesh(waterGeo, water); pond.position.set(p.x, y + .075, p.z); pond.renderOrder = 2;
-        group.add(rim, pond);
-      }
+      const k = sources.join(','); if (k === key) return; key = k; shown = [sources, cells];
+      build(sources, cells);
+    },
+    addReeds(cards) {
+      if (reed) return;
+      reed = cardMaterial(cards.reed); reedGeo = crossGeometry();
+      if (shown) build(...shown); // 卡片晚于池塘到达：按当前水源点重建一次
     },
     update(t) { uniforms.uTime.value = t; },
-    dispose() { group.clear(); water.dispose(); waterGeo.dispose(); rimCap.dispose(); rimSide.dispose(); rimGeo.dispose(); },
+    dispose() { group.clear(); water.dispose(); waterGeo.dispose(); rimCap.dispose(); rimSide.dispose(); rimGeo.dispose(); reed?.material.dispose(); reed?.depth.dispose(); reedGeo?.dispose(); },
   };
 }
