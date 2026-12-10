@@ -11,6 +11,7 @@ import {loadCards,type CardName} from './scene/art';
 import {buildVegetation} from './scene/vegetation';
 import {buildScenery,swayCards} from './scene/scenery';
 import {Tags} from './scene/tags';
+import {Governor,type Level} from './scene/quality';
 export interface IslandProps {
  snapshot:Snapshot;previous:Snapshot|null;sources:number[];
  speed:1|2|4;playing:boolean;
@@ -38,7 +39,7 @@ export default function Island(props:IslandProps){
  const mount=useRef<HTMLDivElement>(null),current=useRef(props);current.current=props;
  const [status,setStatus]=useState('正在搭建岛屿…');
  useEffect(()=>{
-  const host=mount.current!;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;let renderer:T.WebGLRenderer;
+  const host=mount.current!;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches||(import.meta.env.DEV&&new URLSearchParams(location.search).has('reduced'));let renderer:T.WebGLRenderer;
   try{renderer=new T.WebGLRenderer({antialias:true,alpha:false});}catch{setStatus('无法启动三维场景。请在支持 WebGL 的浏览器中打开，并启用硬件加速。');return;}
   renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;renderer.outputColorSpace=T.SRGBColorSpace;host.append(renderer.domElement);
   const scene=new T.Scene();const sky=buildSky(scene);
@@ -53,10 +54,12 @@ export default function Island(props:IslandProps){
   const loader=new GLTFLoader();let disposed=false,actors:Actors|null=null,templates:GLTF[]=[];
   const asset=(name:string)=>loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}`);
   Promise.all([asset('Deer.gltf'),asset('Wolf.gltf')]).then(([deer,wolf])=>{templates=[deer,wolf];if(disposed)return;actors=new Actors(scene,{deer,wolf},reduced);setStatus('');}).catch(()=>{if(!disposed)setStatus('动物模型未能载入。请检查本地模型文件，然后刷新页面。');});
+  const governor=new Governor();// 自动降级，见下方 degrade
   // 卡片贴图载入后再建植被和布景；卸载早于载入完成时只释放贴图
   let cards:Record<CardName,T.Texture>|null=null,vegetation:ReturnType<typeof buildVegetation>|null=null,scenery:ReturnType<typeof buildScenery>|null=null;
   loadCards().then(c=>{if(disposed){Object.values(c).forEach(t=>t.dispose());return;}
    cards=c;vegetation=buildVegetation(c,current.current.snapshot.cells);scenery=buildScenery(c,fibre);scene.add(vegetation.group,scenery.group);ponds.addReeds(c);
+   if(governor.level>=3)vegetation.setDensityScale(.5);// 载入前已降到第 3 级：补上草丛减半
    swayCards(vegetation.group,.06);scenery.setRain(rainNow);// 草丛、灌木、小树苗的上半部分随风摇摆；布景晚到时补上当前雨量
   }).catch(e=>console.error('纸板卡片未能载入',e));
   let lastShown:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastPonds:string|null=null,lastSky:Snapshot['weather']|null=null,lastMeadow:Snapshot|null=null;
@@ -116,8 +119,16 @@ export default function Island(props:IslandProps){
   };
   renderer.domElement.addEventListener('pointerdown',onDown);renderer.domElement.addEventListener('pointermove',onMove);renderer.domElement.addEventListener('pointerleave',onLeave);renderer.domElement.addEventListener('pointerup',onUp);
   const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);tags.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();
+  // 自动降级：帧时持续超预算就依次降分辨率、关阴影、草丛减半、简化海面（只降不升）
+  function degrade(level:Level){console.info(`[quality] level ${level}`);
+   if(level===1)renderer.setPixelRatio(Math.min(devicePixelRatio,2)*.75);
+   else if(level===2){renderer.shadowMap.enabled=false;scene.traverse(o=>{if(!(o instanceof T.Mesh||o instanceof T.Points||o instanceof T.Line))return;
+    for(const m of Array.isArray(o.material)?o.material:[o.material])m.needsUpdate=true;if(o instanceof T.Mesh&&o.customDepthMaterial)o.customDepthMaterial.needsUpdate=true;});}
+   else if(level===3)vegetation?.setDensityScale(.5);
+   else if(level===4)sea.setSimple(true);}
   let frame=0,lastFrame=performance.now(),time=0;
   const tick=()=>{frame=requestAnimationFrame(tick);const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.06);lastFrame=now;if(document.hidden)return;
+   const level=governor.sample(dt*1000,now);if(level!==null)degrade(level);// 后台时不采样
    const p=current.current;
    actors?.update(now,dt,{allowDrink:!p.playing&&p.speed===1,sources:p.sources,snapshot:p.snapshot});// 先 update：让 actors 拿到本帧的水源点，再由 sync 摆位置
    sync(now);highlight();
