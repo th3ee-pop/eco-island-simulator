@@ -27,14 +27,21 @@ export function paperFibre(): T.CanvasTexture {
   return t;
 }
 
-/** 天空渐变背景与远雾。 */
-export function buildSky(scene: T.Scene): void {
+/** 晴天的天空渐变（上、中、下三档）。 */
+export const SKY: [string, string, string] = ['#7fc4e4', '#c9ece9', '#d9f1ea'];
+/** 天空渐变背景与远雾；setSky 按天气重画渐变（只在天气过渡时调用）。 */
+export function buildSky(scene: T.Scene): { setSky(top: T.Color, mid: T.Color, bottom: T.Color): void } {
   const sky = document.createElement('canvas'); sky.width = 4; sky.height = 256;
-  const g = sky.getContext('2d')!, grd = g.createLinearGradient(0, 0, 0, 256);
-  grd.addColorStop(0, '#7fc4e4'); grd.addColorStop(.55, '#c9ece9'); grd.addColorStop(1, '#d9f1ea');
-  g.fillStyle = grd; g.fillRect(0, 0, 4, 256);
+  const g = sky.getContext('2d')!;
+  const paint = (top: string, mid: string, bottom: string) => {
+    const grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, top); grd.addColorStop(.55, mid); grd.addColorStop(1, bottom);
+    g.fillStyle = grd; g.fillRect(0, 0, 4, 256);
+  };
+  paint(...SKY);
   const bg = new T.CanvasTexture(sky); bg.colorSpace = T.SRGBColorSpace;
   scene.background = bg; scene.fog = new T.Fog('#cdeae6', 60, 170);
+  return { setSky(top, mid, bottom) { paint(`#${top.getHexString()}`, `#${mid.getHexString()}`, `#${bottom.getHexString()}`); bg.needsUpdate = true; } };
 }
 
 /** 沿轮廓挤出一块纸板：顶面 + 侧面两种材质，底面 y0，顶面 y1。 */

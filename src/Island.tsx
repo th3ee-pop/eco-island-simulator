@@ -3,7 +3,7 @@ import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader,type GLTF} from 'three/addons/loaders/GLTFLoader.js';
 import {type Snapshot,type Tool} from './simulation';
-import {buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terrain';
+import {SKY,buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terrain';
 import {Actors} from './scene/actors';
 import {directRound,grassAt,shouldAnimate,stillFrame,type Activity,type RoundScript} from './scene/director';
 import {toolFootprint} from './scene/layout';
@@ -19,13 +19,15 @@ export interface IslandProps {
 }
 const ACTIVITY:Record<Activity,string>={graze:'正在吃草',browse:'正在啃灌木',drink:'正在喝水',chase:'正在追捕',startle:'刚刚受惊逃开',newborn:'刚出生',idle:'在休息'};
 const VIEWS:[number,number,number][]=[[40,44,50],[20,8,25]];// 俯瞰、近地
-// 三种天气的光照、雾与水面色调（tint 是海水/池塘显示值上的乘数）；雨季整体暗约 15%
-interface Look {sun:T.Color;sunI:number;sky:T.Color;ground:T.Color;hemiI:number;fog:T.Color;near:number;tint:T.Vector3;rain:number}
-const look=(sun:string,sunI:number,sky:string,ground:string,hemiI:number,fog:string,near:number,tint:[number,number,number],rain:number):Look=>({sun:new T.Color(sun),sunI,sky:new T.Color(sky),ground:new T.Color(ground),hemiI,fog:new T.Color(fog),near,tint:new T.Vector3(...tint),rain});
+// 三种天气的光照、雾、天空渐变与水面色调（tint 是海水/池塘显示值上的乘数）；雨季整体暗约 15%
+// 天空渐变 bg 的上、中、下三档按 haze 的比例偏向雾色，让远处海面和天空在地平线处接上；晴天 haze 为 0，保持原渐变
+interface Look {sun:T.Color;sunI:number;sky:T.Color;ground:T.Color;hemiI:number;fog:T.Color;near:number;tint:T.Vector3;rain:number;bg:T.Color[]}
+const look=(sun:string,sunI:number,sky:string,ground:string,hemiI:number,fog:string,near:number,tint:[number,number,number],rain:number,haze:[number,number,number]):Look=>
+ ({sun:new T.Color(sun),sunI,sky:new T.Color(sky),ground:new T.Color(ground),hemiI,fog:new T.Color(fog),near,tint:new T.Vector3(...tint),rain,bg:SKY.map((c,i)=>new T.Color(c).lerp(new T.Color(fog),haze[i]))});
 const LOOKS:Record<Snapshot['weather'],Look>={
- sun:look('#fff0cb',3.4,'#fffae7','#476957',2.5,'#cdeae6',60,[1,1,1],0),
- drought:look('#ffd9a0',3.4,'#fff4dc','#857a45',2.5,'#e6dcc0',60,[1.04,1,.9],0),
- rain:look('#dce8f4',2.9,'#e2edf3','#3f5c58',2.1,'#bfd0d4',40,[.84,.88,.92],1),
+ sun:look('#fff0cb',3.4,'#fffae7','#476957',2.5,'#cdeae6',60,[1,1,1],0,[0,0,0]),
+ drought:look('#ffd9a0',3.4,'#fff4dc','#857a45',2.5,'#e6dcc0',60,[1.04,1,.9],0,[.9,1,1]),
+ rain:look('#dce8f4',2.9,'#e2edf3','#3f5c58',2.1,'#bfd0d4',40,[.84,.88,.92],1,[.75,.95,1]),
 };
 export default function Island(props:IslandProps){
  const mount=useRef<HTMLDivElement>(null),current=useRef(props);current.current=props;
@@ -34,7 +36,7 @@ export default function Island(props:IslandProps){
   const host=mount.current!;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;let renderer:T.WebGLRenderer;
   try{renderer=new T.WebGLRenderer({antialias:true,alpha:false});}catch{setStatus('无法启动三维场景。请在支持 WebGL 的浏览器中打开，并启用硬件加速。');return;}
   renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;renderer.outputColorSpace=T.SRGBColorSpace;host.append(renderer.domElement);
-  const scene=new T.Scene();buildSky(scene);
+  const scene=new T.Scene();const sky=buildSky(scene);
   const camera=new T.PerspectiveCamera(42,1,.1,500);camera.position.set(...VIEWS[0]);
   const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,0,0);controls.enableDamping=true;controls.minDistance=10;controls.maxDistance=100;controls.maxPolarAngle=Math.PI*.47;
   const hemi=new T.HemisphereLight('#fffae7','#476957',2.5);scene.add(hemi);const sun=new T.DirectionalLight('#fff0cb',3.4);sun.position.set(-15,30,10);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-34,right:34,top:34,bottom:-34,near:1,far:100});sun.shadow.bias=-.001;scene.add(sun);
@@ -56,12 +58,13 @@ export default function Island(props:IslandProps){
   // 正在演的一轮：植被跟着它的时间表先被吃、再长回；grassBuf 每帧复用
   let round:{script:RoundScript;start:number;quick:boolean}|null=null;const grassBuf:number[]=[];
   // 天气：演出时在一轮的 .85–1 段从上一轮的天气过渡到这一轮；切镜（或模型未载入）时直接到位
-  const fog=scene.fog as T.Fog,tint=new T.Vector3(),atmo={fog:fog.color,near:fog.near,far:fog.far,tint};
+  const fog=scene.fog as T.Fog,tint=new T.Vector3(),atmo={fog:fog.color,near:fog.near,far:fog.far,tint},bg=SKY.map(c=>new T.Color(c));
   let wFrom:Snapshot['weather']='sun',wTo:Snapshot['weather']='sun',wT0=0,wT1=0,wSnap:Snapshot|null=null,wK=-1,rainNow=0;
   function blend(a:Look,b:Look,k:number){const mix=(x:number,y:number)=>x+(y-x)*k;
    sun.color.lerpColors(a.sun,b.sun,k);sun.intensity=mix(a.sunI,b.sunI);hemi.color.lerpColors(a.sky,b.sky,k);hemi.groundColor.lerpColors(a.ground,b.ground,k);hemi.intensity=mix(a.hemiI,b.hemiI);
    fog.color.lerpColors(a.fog,b.fog,k);fog.near=atmo.near=mix(a.near,b.near);tint.lerpVectors(a.tint,b.tint,k);sea.setAtmosphere(atmo);ponds.setTint(tint);
-   rainNow=mix(a.rain,b.rain);sea.setRain(rainNow);ponds.setRain(rainNow);scenery?.setRain(rainNow);}
+   rainNow=mix(a.rain,b.rain);sea.setRain(rainNow);ponds.setRain(rainNow);scenery?.setRain(rainNow);
+   bg.forEach((c,i)=>c.lerpColors(a.bg[i],b.bg[i],k));sky.setSky(bg[0],bg[1],bg[2]);}
   function weather(now:number,s:Snapshot,prev:Snapshot|null){
    if(wSnap!==s){wSnap=s;const r=round&&round.start===now&&prev?round.script:null;// 本帧刚开演的一轮
     wFrom=r?prev!.weather:s.weather;wTo=s.weather;wT0=r?now+.85*r.durationMs:0;wT1=r?now+r.durationMs:0;wK=-1;}

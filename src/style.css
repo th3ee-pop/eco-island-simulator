@@ -37,5 +37,5 @@ button svg,.brand-mark svg,.eco-value>svg,.time-value svg,.paper-eyebrow svg{fil
 
 /* 事件纸签（CSS2DRenderer 层）：不接收指针事件，点击穿透到下面的地块 */
 .island-tags,.island-tags *{pointer-events:none}.island-tags{position:absolute;top:0;left:0}
-.paper-tag{padding:1px 9px;margin-bottom:4px;background:#fffaf0;color:#3a3a32;border:1px solid #eadfc6;border-radius:3px;font-size:12px;font-weight:600;line-height:1.6;letter-spacing:.04em;white-space:nowrap;box-shadow:0 2px 0 #dccfb3,0 4px 10px #22332b2e;transform:rotate(-3deg);opacity:0}
+.paper-tag{box-sizing:border-box;height:22px;padding:0 9px;margin-bottom:4px;background:#fffaf0;color:#3a3a32;border:1px solid #eadfc6;border-radius:3px;font-size:12px;font-weight:600;line-height:20px;letter-spacing:.04em;white-space:nowrap;box-shadow:0 2px 0 #dccfb3,0 4px 10px #22332b2e;transform:rotate(-3deg);opacity:0}
 .paper-tag.kill{color:#b5523b}.paper-tag.starve{color:#6b6256}.paper-tag.birth{color:#4f7d3a}

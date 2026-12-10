@@ -6,14 +6,15 @@ import type { Tag, TagKind } from './director.ts';
 import { cellCenter, groundHeight } from './layout.ts';
 
 const LABEL: Record<TagKind, string> = { kill: '捕食', starve: '饿死', birth: '出生' };
-const LIFT = 2.2, STACK = .6, RISE_PX = 10;
+const LIFT = 2.2, RISE_PX = 10;
+const TAG_H = 22, GAP = 4; // 与 style.css 里 .paper-tag 的固定高度一致；同一地块的纸签在屏幕上按 (高 + 4px) 往上错开
 
 /** 纸签文字：同一地块同类多于 1 个时写成「饿死 ×3」。 */
 export function tagText(t: Pick<Tag, 'kind' | 'count'>): string {
   return t.count > 1 ? `${LABEL[t.kind]} ×${t.count}` : LABEL[t.kind];
 }
 
-interface Live { obj: CSS2DObject; inner: HTMLElement; cell: number; at: number; end: number; fadeIn: number; fadeOut: number; style: string }
+interface Live { obj: CSS2DObject; inner: HTMLElement; cell: number; slot: number; at: number; end: number; fadeIn: number; fadeOut: number; style: string }
 
 export class Tags {
   private readonly renderer = new CSS2DRenderer();
@@ -35,15 +36,16 @@ export class Tags {
     for (const tag of tags) {
       const cell = cells[tag.cell]; if (!cell) continue;
       const at = startMs + tag.t * durationMs, end = at + durationMs;
-      // 同一地块上那时仍在显示的纸签数 = 这张纸签往上错开的格数
-      const slot = this.live.filter(l => l.cell === tag.cell && l.end + l.fadeOut > at).length;
+      // 错开的格数：同一地块上那时仍在显示的纸签里，第一个空着的格
+      const used = new Set(this.live.filter(l => l.cell === tag.cell && l.end + l.fadeOut > at).map(l => l.slot));
+      let slot = 0; while (used.has(slot)) slot++;
       const outer = document.createElement('div'), inner = document.createElement('div');
       outer.className = 'paper-tag-anchor'; inner.className = `paper-tag ${tag.kind}`; inner.textContent = tagText(tag);
       outer.append(inner);
       const obj = new CSS2DObject(outer), p = cellCenter(cell);
-      obj.center.set(.5, 1); obj.position.set(p.x, groundHeight(p) + LIFT + slot * STACK, p.z); obj.visible = false;
+      obj.center.set(.5, 1); obj.position.set(p.x, groundHeight(p) + LIFT, p.z); obj.visible = false;
       this.group.add(obj);
-      this.live.push({ obj, inner, cell: tag.cell, at, end, fadeIn, fadeOut, style: '' });
+      this.live.push({ obj, inner, cell: tag.cell, slot, at, end, fadeIn, fadeOut, style: '' });
     }
   }
 
@@ -59,7 +61,8 @@ export class Tags {
       if (nowMs >= l.end + l.fadeOut) { this.group.remove(l.obj); expired = true; continue; }
       l.obj.visible = nowMs >= l.at; if (!l.obj.visible) continue;
       const a = Math.min(1, (nowMs - l.at) / l.fadeIn), b = Math.max(0, Math.min(1, 1 - (nowMs - l.end) / l.fadeOut));
-      const rise = this.reduced ? 0 : (1 - a) * (1 - a) * RISE_PX; // 减少动效：只淡入淡出，不做位移
+      // 屏幕上的错开量加在内层元素上，不动 CSS2DRenderer 管的外层定位；减少动效时只淡入淡出，不做上升位移
+      const rise = (this.reduced ? 0 : (1 - a) * (1 - a) * RISE_PX) - l.slot * (TAG_H + GAP);
       const style = `${Math.min(a, b).toFixed(2)}|${rise.toFixed(1)}`;
       if (style === l.style) continue;
       l.style = style;
