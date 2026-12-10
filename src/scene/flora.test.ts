@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flora } from './flora.ts';
+import { flora, sapling } from './flora.ts';
 
 test('草越多越茂盛', () => {
   let last = flora(0, 'sun');
@@ -12,3 +12,8 @@ test('两端', () => {
   assert.equal(flora(0,'sun').shrub, 3); assert.equal(flora(0,'sun').soil, 1);
 });
 test('旱季更黄', () => { assert.ok(flora(.7,'drought').dry > flora(.7,'sun').dry); });
+test('小树苗跟灌木阶段走：越枯越小越黄，阶段 3 消失', () => {
+  const s = ([0, 1, 2, 3] as const).map(sapling);
+  for (let i = 1; i < 4; i++) assert.ok(s[i].scale < s[i-1].scale && s[i].dry > s[i-1].dry);
+  assert.deepEqual(s[0], { scale: 1, dry: 0 }); assert.equal(s[3].scale, 0);
+});

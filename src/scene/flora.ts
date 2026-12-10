@@ -17,3 +17,8 @@ export function flora(grass: number, weather: Snapshot['weather']): Flora {
     soil: 1 - smoothstep(.1, .5, g),
   };
 }
+
+/** 小树苗（鹿也啃）按灌木阶段变化：0 完整，1 略小略黄，2 更小且枯黄，3 消失。dry 是向枯黄色插值的比例。 */
+export function sapling(shrub: Flora['shrub']): { scale: number; dry: number } {
+  return [{ scale: 1, dry: 0 }, { scale: .85, dry: .4 }, { scale: .7, dry: .85 }, { scale: 0, dry: 1 }][shrub];
+}

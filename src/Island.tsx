@@ -41,10 +41,11 @@ export default function Island(props:IslandProps){
   loadCards().then(c=>{if(disposed){Object.values(c).forEach(t=>t.dispose());return;}
    cards=c;vegetation=buildVegetation(c,current.current.snapshot.cells);scenery=buildScenery(c,fibre);scene.add(vegetation.group,scenery.group);ponds.addReeds(c);
   }).catch(e=>console.error('纸板卡片未能载入',e));
-  let lastShown:Snapshot|null=null,lastWeather:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastSky:Snapshot['weather']|null=null;
+  let lastShown:Snapshot|null=null,lastWeather:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastPonds:string|null=null,lastSky:Snapshot['weather']|null=null;
   function sync(now:number){const p=current.current,s=p.snapshot;
    ponds.set(p.sources,s.cells);
    if(lastWeather!==s){lastWeather=s;sun.color.set(s.weather==='drought'?'#ffd79c':s.weather==='rain'?'#ddeafa':'#fff0cb');sun.intensity=s.weather==='rain'?2:3.4;}
+   if(vegetation){const k=p.sources.join(',');if(k!==lastPonds){lastPonds=k;vegetation.setPonds(p.sources);}}// 水源点地块上的花草挪到池塘外圈
    if(vegetation&&lastGrass!==s){lastGrass=s;vegetation.setGrass(s.cells.map(c=>c.grass),s.weather);}// 任务 7 会改成按时间表渐变
    if(scenery&&lastSky!==s.weather){lastSky=s.weather;scenery.setWeather(s.weather,reduced);}
    if(!actors||lastShown===s)return;// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
