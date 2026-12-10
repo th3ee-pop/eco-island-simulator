@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyPlan, createWorld } from '../simulation.ts';
-import { CAMP, animalSpot, cellCenter, groundHeight, inside, landOutline, scatter, shoreDistanceField, toolFootprint } from './layout.ts';
+import { CAMP, animalSpot, cellCenter, standSpot, groundHeight, inside, landOutline, scatter, shoreDistanceField, toolFootprint } from './layout.ts';
 
 const cells = createWorld().cells;
 const centers = cells.map(cellCenter);
@@ -57,4 +57,12 @@ test('工具影响范围与模型一致', () => {
   const s = applyPlan(createWorld(), [{tool:'water', cell:20}]);
   assert.deepEqual(toolFootprint(cells, 20, 'water'), s.cells.filter(c=>c.water).map(c=>c.id));
   assert.deepEqual(toolFootprint(cells, 20, 'deer'), [20]);
+});
+test('水源点地块上的落脚点在池塘外圈，其他地块与 animalSpot 相同', () => {
+  for (const seed of [731, 10]) for (const src of [0, 22, 44]) for (let id = 0; id < 60; id++) {
+    const c = cells[src], o = cellCenter(c), p = standSpot(seed, id, c, [src, 5]), d = Math.hypot(p.x - o.x, p.z - o.z);
+    assert.ok(d >= 1.95 && d <= 2.35, `${seed}/${src}/${id}: ${d}`);
+    const other = cells[(src + 7) % 45];
+    if (other.id !== 5) assert.deepEqual(standSpot(seed, id, other, [src, 5]), animalSpot(seed, id, other));
+  }
 });

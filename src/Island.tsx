@@ -46,7 +46,7 @@ export default function Island(props:IslandProps){
   // 悬停高亮：记下悬停的地块，每帧按当前工具和阶段刷新，换工具或离开规划阶段时自动清掉
   let hover=-1,lit='';
   function highlight(){const p=current.current;const ids=p.planning&&p.tool&&hover>=0?toolFootprint(p.snapshot.cells,hover,p.tool):[];const key=ids.join(',');if(key===lit)return;lit=key;const on=new Set(ids);
-   discs.forEach((d,i)=>{(d.material as T.MeshBasicMaterial).opacity=on.has(i)?.35:0;});}
+   discs.forEach((d,i)=>{(d.material as T.MeshBasicMaterial).opacity=on.has(i)?.45:0;d.children[0].visible=on.has(i);});}
   const rainCount=900,rainGeo=new T.BufferGeometry(),rainPos=new Float32Array(rainCount*3);for(let i=0;i<rainCount;i++){rainPos[i*3]=(random(4,0,i)-.5)*60;rainPos[i*3+1]=random(4,1,i)*18;rainPos[i*3+2]=(random(4,2,i)-.5)*60;}rainGeo.setAttribute('position',new T.BufferAttribute(rainPos,3));const rain=new T.Points(rainGeo,new T.PointsMaterial({color:'#dbf4f4',size:.06,transparent:true,opacity:.65}));scene.add(rain);
   const ray=new T.Raycaster(),pointer=new T.Vector2();let down={x:0,y:0};
   function cast(e:PointerEvent,objects:T.Object3D[]){const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);return ray.intersectObjects(objects,true);}
@@ -64,10 +64,11 @@ export default function Island(props:IslandProps){
   const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();
   let frame=0,lastFrame=performance.now(),time=0;
   const tick=()=>{frame=requestAnimationFrame(tick);const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.06);lastFrame=now;if(document.hidden)return;
-   const p=current.current;sync(now);highlight();
+   const p=current.current;
+   actors?.update(now,dt,{allowDrink:!p.playing&&p.speed===1,sources:p.sources,snapshot:p.snapshot});// 先 update：让 actors 拿到本帧的水源点，再由 sync 摆位置
+   sync(now);highlight();
    if(lastView!==p.view){lastView=p.view;camera.position.set(...VIEWS[lastView%2]);controls.target.set(0,0,0);}
    if(!reduced)time+=dt;sea.update(time);ponds.update(time);
-   actors?.update(now,dt,{allowDrink:!p.playing&&p.speed===1,sources:p.sources,snapshot:p.snapshot});
    rain.visible=!reduced&&p.snapshot.weather==='rain';if(rain.visible){for(let i=0;i<rainCount;i++){rainPos[i*3+1]-=dt*9;if(rainPos[i*3+1]<0)rainPos[i*3+1]=18;}rainGeo.attributes.position.needsUpdate=true;}
    controls.update();renderer.render(scene,camera);
   };tick();

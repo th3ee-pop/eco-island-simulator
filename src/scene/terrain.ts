@@ -1,7 +1,7 @@
 // 纸板地形、天空、着色器海水与水源点池塘（依赖 three，可访问 DOM）。
 import * as T from 'three';
 import type { Cell } from '../simulation.ts';
-import { ISLETS, REEFS, cellCenter, groundHeight, shoreDistanceField, terrainLayers } from './layout.ts';
+import { ISLETS, REEFS, cellCenter, cellsCenters, groundHeight, isletOutline, shoreDistanceField, terrainLayers } from './layout.ts';
 import type { LayerName, Point } from './layout.ts';
 
 const TAU = Math.PI * 2;
@@ -49,20 +49,9 @@ function circle(c: Point, r: number, n = 40, wobble = 0, ph = 0): Point[] {
   }
   return pts;
 }
-// 与 layout.ts 里小岛轮廓同一公式（那里未导出）：海水的距离场以它为岸线
-function isletOutline(i: number, scale: number, grow = 0): Point[] {
-  const s = ISLETS[i], ph = i + 1, pts: Point[] = [];
-  for (let k = 0; k < 40; k++) {
-    const t = k / 40 * TAU, rr = s.r * scale * (1 + .12 * Math.sin(3 * t + ph) + .08 * Math.sin(5 * t + ph * 2)) + grow;
-    pts.push({ x: s.center.x + rr * Math.cos(t), z: s.center.z + rr * Math.sin(t) });
-  }
-  return pts;
-}
-// 与 layout.ts 的地块顺序一致：x 外层、z 内层，半径 < 3.7
-function gridCells(): Pick<Cell, 'x' | 'z'>[] {
-  const out: Pick<Cell, 'x' | 'z'>[] = [];
-  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) if (Math.hypot(x, z) < 3.7) out.push({ x, z });
-  return out;
+/** 沿中心到各点的方向把轮廓外扩 d（近似等距外扩，轮廓接近圆形时足够）。 */
+function grow(pts: Point[], c: Point, d: number): Point[] {
+  return pts.map(p => { const l = Math.hypot(p.x - c.x, p.z - c.z) || 1; return { x: p.x + (p.x - c.x) / l * d, z: p.z + (p.z - c.z) / l * d }; });
 }
 
 const LAYER_COLORS: Record<LayerName, string> = {
@@ -71,6 +60,8 @@ const LAYER_COLORS: Record<LayerName, string> = {
 const SLAB_BOTTOM = -.6; // 沙滩纸板伸到水面以下，透过近岸的浅水能看到
 // 主岛沙滩（landOutline 1.03）比距离场的零线（landOutline 1）大约外扩 0.6；小岛沙滩同样外扩
 const SAND_GROW = .6;
+const REEF_R = .9; // 礁石半径；海水着色器按同一半径算礁石周围的泡沫
+const HIGHLIGHT = '#e8a33c';
 
 /** 纸板岛：主岛六层、三座小岛各两层、礁石；外加 45 块只用于拾取和高亮的地块圆片。 */
 export function buildTerrain(fibre: T.Texture): { group: T.Group; cellDiscs: T.Mesh[] } {
@@ -86,20 +77,23 @@ export function buildTerrain(fibre: T.Texture): { group: T.Group; cellDiscs: T.M
     group.add(slab(l.outline, y0, l.top, cap(LAYER_COLORS[l.name]), side));
   });
   ISLETS.forEach((_, i) => {
-    group.add(slab(isletOutline(i, 1, SAND_GROW), SLAB_BOTTOM, .35, cap(LAYER_COLORS.sand), side));
+    group.add(slab(grow(isletOutline(i), ISLETS[i].center, SAND_GROW), SLAB_BOTTOM, .35, cap(LAYER_COLORS.sand), side));
     group.add(slab(isletOutline(i, .62), .35, .6, cap(LAYER_COLORS.meadow), side));
   });
   const reef = cap('#a9a99d'), r = mulberry(17);
   for (const p of REEFS) {
-    const m = slab(circle(p, .8 + r() * .5, 12, .18, r() * 6), -.5, .14 + r() * .1, reef, side);
+    const m = slab(circle(p, REEF_R, 12, .15, r() * 6), -.5, .14 + r() * .1, reef, side);
     m.castShadow = false; group.add(m);
   }
+  // 高亮：琥珀色半透明填充 + 一圈奶白六边形描边（描边是圆片的子物体，默认隐藏，不参与拾取）
   const disc = new T.CircleGeometry(1.9, 6).rotateX(-Math.PI / 2);
-  const cellDiscs = gridCells().map((c, i) => {
-    const p = cellCenter(c);
-    const m = new T.Mesh(disc, new T.MeshBasicMaterial({ color: '#fff8cf', transparent: true, opacity: 0, depthWrite: false }));
+  const ringGeo = new T.RingGeometry(1.75, 1.9, 6).rotateX(-Math.PI / 2);
+  const ringMat = new T.MeshBasicMaterial({ color: '#fffdf2', transparent: true, opacity: .95, depthWrite: false });
+  const cellDiscs = cellsCenters().map((p, i) => {
+    const m = new T.Mesh(disc, new T.MeshBasicMaterial({ color: HIGHLIGHT, transparent: true, opacity: 0, depthWrite: false }));
     m.position.set(p.x, groundHeight(p) + .02, p.z); m.userData.cell = i; m.renderOrder = 1;
-    group.add(m); return m;
+    const ring = new T.Mesh(ringGeo, ringMat); ring.position.y = .005; ring.renderOrder = 2; ring.visible = false; ring.raycast = () => {};
+    m.add(ring); group.add(m); return m;
   });
   return { group, cellDiscs };
 }
@@ -107,7 +101,7 @@ export function buildTerrain(fibre: T.Texture): { group: T.Group; cellDiscs: T.M
 const WVERT = `varying vec3 vW; varying vec2 vUv; void main(){ vUv=uv; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`;
 // 海水：深浅、岸线泡沫、波纹与波光都按到真实岸线（主岛 + 小岛）的距离计算
 const WATER_FRAG = `
-varying vec3 vW; uniform float uTime; uniform sampler2D uField; uniform float uExtent; uniform float uOffset; uniform vec3 uCam;
+varying vec3 vW; uniform float uTime; uniform sampler2D uField; uniform float uExtent; uniform float uScale; uniform float uOffset; uniform vec2 uReefs[REEFS]; uniform float uReefR; uniform vec3 uCam;
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 vec3 lin(vec3 c){return pow(c,vec3(2.2));}
@@ -115,7 +109,9 @@ void main(){
   vec2 p=vW.xz; float n=noise(p*.3+uTime*.07);
   vec2 uv=(p+uExtent)/(2.*uExtent);
   float far=max(0.,max(abs(p.x),abs(p.y))-uExtent);
-  float d=texture2D(uField,clamp(uv,0.,1.)).r+far-uOffset+(noise(p*.55)-.5)*.5;
+  float d=texture2D(uField,clamp(uv,0.,1.)).r*uScale+far-uOffset;
+  for(int i=0;i<REEFS;i++)d=min(d,length(p-uReefs[i])-uReefR);
+  d+=(noise(p*.55)-.5)*.5;
   float depth=smoothstep(0.,26.,d+n*2.5);
   vec3 col=mix(vec3(.66,.92,.85),vec3(.27,.72,.77),smoothstep(0.,.4,depth)); col=mix(col,vec3(.17,.55,.70),smoothstep(.3,1.,depth));
   float band=sin((d-uTime*.75)*2.1+n*5.);
@@ -138,14 +134,17 @@ void main(){ float r=length(vUv-.5)*2.; vec3 col=mix(vec3(.30,.70,.78),vec3(.62,
   #include <colorspace_fragment>
 }`;
 
-const FIELD_SIZE = 256, FIELD_EXTENT = 120;
+const FIELD_SIZE = 256, FIELD_EXTENT = 120, FIELD_SCALE = 40;
 
 /** 着色器海水 + 海床。距离场约 350 ms，只在建场景时算一次。 */
 export function buildSea(camera: T.Camera): { mesh: T.Mesh; update(t: number): void; setSimple(on: boolean): void; dispose(): void } {
-  const field = new T.DataTexture(shoreDistanceField(FIELD_SIZE, FIELD_EXTENT), FIELD_SIZE, FIELD_SIZE, T.RedFormat, T.FloatType);
+  // 距离按 0–40 编码成 8 位（每级约 0.16），可线性过滤，不依赖浮点纹理过滤扩展
+  const raw = shoreDistanceField(FIELD_SIZE, FIELD_EXTENT), bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = Math.round(Math.min(1, Math.max(0, raw[i] / FIELD_SCALE)) * 255);
+  const field = new T.DataTexture(bytes, FIELD_SIZE, FIELD_SIZE, T.RedFormat, T.UnsignedByteType);
   field.magFilter = field.minFilter = T.LinearFilter; field.wrapS = field.wrapT = T.ClampToEdgeWrapping; field.needsUpdate = true;
-  const uniforms = { uTime: { value: 0 }, uField: { value: field }, uExtent: { value: FIELD_EXTENT }, uOffset: { value: SAND_GROW }, uCam: { value: camera.position } };
-  const shader = new T.ShaderMaterial({ vertexShader: WVERT, fragmentShader: WATER_FRAG, uniforms, transparent: true, depthWrite: false });
+  const uniforms = { uTime: { value: 0 }, uField: { value: field }, uExtent: { value: FIELD_EXTENT }, uScale: { value: FIELD_SCALE }, uOffset: { value: SAND_GROW }, uReefs: { value: REEFS.map(p => new T.Vector2(p.x, p.z)) }, uReefR: { value: REEF_R }, uCam: { value: camera.position } };
+  const shader = new T.ShaderMaterial({ vertexShader: WVERT, fragmentShader: WATER_FRAG, uniforms, defines: { REEFS: REEFS.length }, transparent: true, depthWrite: false });
   const simple = new T.MeshLambertMaterial({ color: '#5fb3c0' });
   const mesh = new T.Mesh<T.BufferGeometry, T.Material>(new T.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), shader);
   const bedGeo = new T.CircleGeometry(70, 48).rotateX(-Math.PI / 2), bedMat = new T.MeshLambertMaterial({ color: '#cfc08f' });

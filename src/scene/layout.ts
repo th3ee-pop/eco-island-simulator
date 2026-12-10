@@ -70,7 +70,7 @@ export const ISLETS: { center: Point; r: number }[] = [
 ];
 const ISLET_PHASE = [1, 2, 3];
 const ISLET_TOP = .35;
-function isletOutline(i: number, scale = 1): Point[] {
+export function isletOutline(i: number, scale = 1): Point[] {
   const s = ISLETS[i];
   return blob(s.center.x, s.center.z, s.r * scale, ISLET_PHASE[i]);
 }
@@ -155,7 +155,8 @@ export function scatter(): Placement[] {
 }
 
 let centerCache: Point[] | undefined;
-function cellsCenters(): Point[] {
+/** 45 个地块的画面中心，下标即地块 id（与 createWorld 的顺序一致）。 */
+export function cellsCenters(): Point[] {
   if (!centerCache) {
     centerCache = [];
     for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) if (Math.hypot(x, z) < 3.7) centerCache.push(cellCenter({ x, z }));
@@ -166,6 +167,14 @@ function cellsCenters(): Point[] {
 export function animalSpot(seed: number, id: number, cell: Pick<Cell, 'id' | 'x' | 'z'>): Point {
   const o = cellCenter(cell);
   const a = random(seed, cell.id, id, 3) * TAU, r = random(seed, cell.id, id, 4) * 1.3;
+  return { x: o.x + r * Math.cos(a), z: o.z + r * Math.sin(a) };
+}
+
+/** 动物在地块上的落脚点；地块有水源点时挪到池塘外圈（池塘纸边半径 1.9），不站进水里。 */
+export function standSpot(seed: number, id: number, cell: Pick<Cell, 'id' | 'x' | 'z'>, sources: number[]): Point {
+  if (!sources.includes(cell.id)) return animalSpot(seed, id, cell);
+  const o = cellCenter(cell);
+  const a = random(seed, cell.id, id, 3) * TAU, r = 2.0 + .3 * random(seed, cell.id, id, 5);
   return { x: o.x + r * Math.cos(a), z: o.z + r * Math.sin(a) };
 }
 

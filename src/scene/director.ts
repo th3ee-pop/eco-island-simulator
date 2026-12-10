@@ -2,7 +2,7 @@
 // 不依赖 three，也不访问 DOM。时间用一轮的比例表示：0–1，允许延伸到 1.5。
 import { distance, random } from '../simulation.ts';
 import type { Snapshot, Species } from '../simulation.ts';
-import { animalSpot, cellCenter, pondEdge } from './layout.ts';
+import { cellCenter, pondEdge, standSpot } from './layout.ts';
 import type { Point } from './layout.ts';
 
 export type Speed = 1 | 2 | 4;
@@ -60,7 +60,7 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
   const cellAfter = new Map<number, number>();
   for (const a of next.animals) cellAfter.set(a.id, a.cell);
   for (const m of log.moves) cellAfter.set(m.id, m.to);
-  const spot = (id: number) => animalSpot(seed, id, cells[cellAfter.get(id)!]);
+  const spot = (id: number) => standSpot(seed, id, cells[cellAfter.get(id)!], o.sources);
 
   // 移动 [0, .4]
   const hunters = new Set(log.hunts.map(x => x.wolf));
@@ -68,7 +68,7 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
     const sp = species.get(m.id);
     const gait: Gait = sp === 'wolf' && hunters.has(m.id) ? 'trot' : 'walk';
     const t0 = o.reduced ? MOVE_END : 0;
-    beat({ id: m.id, act: 'move', t0, t1: MOVE_END, from: animalSpot(prev.seed, m.id, prev.cells[m.from]), to: animalSpot(seed, m.id, cells[m.to]), gait });
+    beat({ id: m.id, act: 'move', t0, t1: MOVE_END, from: standSpot(prev.seed, m.id, prev.cells[m.from], o.sources), to: standSpot(seed, m.id, cells[m.to], o.sources), gait });
     touch(m.id, MOVE_END);
   }
 
@@ -100,7 +100,7 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
     deaths.push({ id, species: species.get(id)!, at, t: t[0], cause });
   };
   for (const x of log.hunts) {
-    const wolf = spot(x.wolf), prey = animalSpot(seed, x.deer, cells[x.deerCell]);
+    const wolf = spot(x.wolf), prey = standSpot(seed, x.deer, cells[x.deerCell], o.sources);
     const towardWolf = unit(sub(wolf, prey), random(seed, round, x.wolf, 63) * TAU);
     if (x.success) {
       if (full) {

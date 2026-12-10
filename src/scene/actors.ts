@@ -6,7 +6,7 @@ import { random } from '../simulation.ts';
 import type { Snapshot, Species } from '../simulation.ts';
 import type { Activity, RoundScript } from './director.ts';
 import { juvenileScale } from './director.ts';
-import { animalSpot, groundHeight } from './layout.ts';
+import { groundHeight, standSpot } from './layout.ts';
 
 const PAPER_COLORS: Record<string, string> = { Main: '#d79b5e', Main_Light: '#f5e4c4', Main_Dark: '#a9713f', Hooves: '#5a4030', Nose: '#2c2a2a', Eye_Black: '#2a221c', Eyes_Black: '#2a221c', Eye_White: '#fff', Eye_Lighter: '#d79b5e' };
 const WOLF_COLORS: Record<string, string> = { Main: '#8a949c', Main_Light: '#e6e8e4', Nose: '#2c2a2a', Eyes_Black: '#2a221c' };
@@ -19,6 +19,7 @@ export class Actors {
   private kinds: Record<Species, Kind>;
   private actors = new Map<number, Actor>();
   private acts: Record<number, Activity> = {};
+  private sources: number[] = []; // 水源点地块：由每帧的 update 带进来（外壳在 jump/play 之前调用 update）
 
   constructor(private scene: T.Scene, templates: { deer: GLTF; wolf: GLTF }, private reduced: boolean) {
     const kind = (sp: Species): Kind => {
@@ -69,7 +70,7 @@ export class Actors {
       let actor = this.actors.get(a.id);
       // 编号会在不同历史之间复用（例如原岛的狼与另一情境的鹿），物种不同就重建
       if (actor && actor.species !== a.species) { this.remove(actor); actor = undefined; }
-      const p = animalSpot(next.seed, a.id, next.cells[a.cell]);
+      const p = standSpot(next.seed, a.id, next.cells[a.cell], this.sources);
       if (!actor) {
         actor = this.create(a.id, a.species, next.seed);
         actor.root.rotation.y = random(next.seed, next.round, a.id, 6) * Math.PI * 2;
@@ -88,7 +89,8 @@ export class Actors {
     this.jump(script, next, nowMs);
   }
 
-  update(_nowMs: number, dt: number, _idle: { allowDrink: boolean; sources: number[]; snapshot: Snapshot }): void {
+  update(_nowMs: number, dt: number, idle: { allowDrink: boolean; sources: number[]; snapshot: Snapshot }): void {
+    this.sources = idle.sources;
     if (this.reduced) return;
     for (const a of this.actors.values()) a.mixer.update(dt);
   }
