@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>生态岛行动 · 小队探究</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M20 4C8 2 3 8 5 15s16 7 15-11ZM5 20 16 9M10 15v-5m0 5h5"/></symbol>
+    <symbol id="i-deer" viewBox="0 0 24 24"><path d="m7 3 2 5m-5-3 5 3 1 4m7-9-2 5 5-3m-5 3-1 4M7 12l3-1h4l3 1-1 6-4 3-4-3ZM8 12l-4-2v4l4 1m8-3 4-2v4l-4 1"/></symbol>
+    <symbol id="i-wolf" viewBox="0 0 24 24"><path d="m4 3 6 5h4l6-5-1 13-7 5-7-5ZM8 13h1m6 0h1m-6 3 2 2 2-2"/></symbol>
+    <symbol id="i-water" viewBox="0 0 24 24"><path d="M12 3C9 8 5 11 5 15a7 7 0 0 0 14 0c0-4-4-7-7-12ZM8 15c0 2 1 3 3 3"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5C8 2 3 4 3 4v15s5-2 9 1c4-3 9-1 9-1V4s-5-2-9 1Zm0 0v15M6 8h3m-3 4h3m6-4h3m-3 4h3"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 8a9 9 0 0 0-15-3L2 8m0-5v5h5m-3 8a9 9 0 0 0 15 3l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="m11 4-6 5H2v6h3l6 5Zm4 4a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="m11 4-6 5H2v6h3l6 5Zm5 5 6 6m0-6-6 6"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3h.01"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-step" viewBox="0 0 24 24"><path d="m5 5 10 7-10 7Zm13 0v14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m9 5-7 7 7 7m-7-7h12a7 7 0 0 1 7 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="m15 4 5 5M4 16 16 4a3.5 3.5 0 0 1 5 5L9 21H3Zm0 0 5 5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M4 3h13l4 4v14H3V3Zm3 0v7h10V3M7 21v-7h10v7"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V3c5-3 9 3 15 0v11c-6 3-10-3-15 0"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 0 1 14 0Z"/><circle cx="12" cy="10" r="2"/></symbol>
+  </defs></svg>
+
+  <main id="game" data-od-id="island-game">
+    <div id="scene-mount" data-od-id="scene-render-mount" aria-label="生态岛互动场景">
+      <svg id="island-world" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg" aria-label="低多边形生态岛，可点击草地、鹿和狼观察" role="group"></svg>
+    </div>
+    <header class="top-hud" data-od-id="top-hud">
+      <div class="identity" data-od-id="game-identity"><div class="brand-mark"><svg><use href="#i-leaf"/></svg></div><div><h1>生态岛行动</h1><p><span id="level-label">旱季挑战</span><span class="dot">·</span><span id="team-label">第1小队</span></p></div></div>
+      <div class="eco-hud" data-od-id="ecology-readings">
+        <div class="eco-value"><svg><use href="#i-leaf"/></svg><div><span>草地覆盖</span><strong id="grass-value">76<small>%</small></strong></div></div>
+        <div class="eco-value"><svg><use href="#i-deer"/></svg><div><span>鹿</span><strong id="deer-value">18<small>只</small></strong></div></div>
+        <div class="eco-value"><svg><use href="#i-wolf"/></svg><div><span>狼</span><strong id="wolf-value">4<small>只</small></strong></div></div>
+        <div class="time-value"><div><b id="round-value">00</b><span> / 24 轮</span></div><span id="weather-value"><svg><use href="#i-sun"/></svg>晴朗</span></div>
+      </div>
+      <nav class="quick-actions" aria-label="小队工具" data-od-id="quick-actions">
+        <button class="manual-button" id="open-book" data-od-id="open-notebook"><svg><use href="#i-book"/></svg><span>观察手册</span><b id="note-count">0</b></button>
+        <button class="icon-button" id="open-roles" aria-label="角色轮换" title="角色轮换" data-od-id="rotate-roles"><svg><use href="#i-rotate"/></svg></button>
+        <button class="icon-button" id="sound-toggle" aria-label="开启声音" title="开启声音" aria-pressed="false" data-od-id="sound-toggle"><svg><use href="#i-mute"/></svg></button>
+        <button class="icon-button" id="open-help" aria-label="玩法帮助" title="玩法帮助" data-od-id="open-help"><svg><use href="#i-help"/></svg></button>
+      </nav>
+    </header>
+
+    <section id="brief" class="brief paper" data-od-id="island-brief">
+      <div class="paper-eyebrow"><svg><use href="#i-flag"/></svg>野外任务简报 <span>01 / 02</span></div>
+      <h2>一座岛，<br>每个生命都有关联。</h2>
+      <p class="brief-intro">草地变少，鹿和狼会怎样？<br>先观察，再用你们的方案寻找答案。</p>
+      <div class="brief-fields"><label>小队名称<input id="team-input" maxlength="20" value="第1小队" data-od-id="team-name-input"></label><fieldset><legend>学段</legend><div class="segmented"><button type="button" class="selected" data-grade="primary" aria-pressed="true" data-od-id="grade-primary">小学高年级</button><button type="button" data-grade="middle" aria-pressed="false" data-od-id="grade-middle">中学</button></div></fieldset></div>
+      <fieldset class="challenge-picks"><legend>选择本次情境</legend><button class="challenge selected" data-scenario="drought" aria-pressed="true" data-od-id="scenario-drought"><svg><use href="#i-sun"/></svg><span><b>旱季挑战</b><small>少雨来临，食物关系如何变化？</small></span><span class="choice-dot"></span></button><button class="challenge" data-scenario="deer" aria-pressed="false" data-od-id="scenario-deer"><svg><use href="#i-deer"/></svg><span><b>鹿群过多</b><small>更多的鹿，会让岛屿更好吗？</small></span><span class="choice-dot"></span></button></fieldset>
+      <div class="crew-brief"><span>三人一台电脑 · 轮换分工</span><div><b>观察员<small>寻找变化</small></b><b>操作员<small>控制与布置</small></b><b>记录员<small>留下证据</small></b></div></div>
+      <button class="primary full" id="enter-island" data-od-id="enter-island">领取任务，进入岛屿<svg><use href="#i-arrow"/></svg></button>
+      <button class="resume-button" id="resume-game" hidden data-od-id="resume-progress">继续上次探究</button>
+    </section>
+
+    <aside id="task-panel" class="task-panel" hidden data-od-id="current-task">
+      <div class="step-kicker"><span id="phase-index">01</span><span id="phase-label">观察原岛</span></div>
+      <h2 id="task-title">先看看，岛上会发生什么。</h2>
+      <p id="task-description">播放 24 轮，点击草地或动物。留意它们的变化与食物关系。</p>
+      <div class="task-progress" aria-hidden="true"><i id="task-progress-fill"></i></div>
+      <span class="task-foot" id="task-foot">这一次只观察，不改变岛屿</span>
+      <button class="text-button" id="hypothesis-button" hidden data-od-id="edit-hypothesis">写下我们的预测 <svg><use href="#i-pen"/></svg></button>
+    </aside>
+
+    <div class="world-caption" id="world-caption" data-od-id="world-caption"><span class="caption-line"></span><span>草地 → 鹿 → 狼</span><small>从一片草地开始，发现岛上的联系</small></div>
+    <div id="world-event" class="world-event" hidden data-od-id="world-weather-event"><svg><use href="#i-sun"/></svg><span></span></div>
+    <div id="object-card" class="object-card" hidden data-od-id="scene-object-info"><button class="icon-button" id="close-object" aria-label="关闭信息牌"><svg><use href="#i-close"/></svg></button><span id="object-kicker">岛屿观察</span><h3 id="object-title"></h3><p id="object-description"></p><small id="object-detail"></small></div>
+    <div class="scene-guide" id="scene-guide"><svg><use href="#i-pin"/></svg><span>点击草地或动物，发现更多</span></div>
+    <div class="compass" aria-hidden="true"><span>北</span><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="23"/><path d="m26 7 6 22-6-3-6 3Z"/><path d="m26 45 6-16-6 3-6-3Z"/></svg></div>
+
+    <footer class="bottom-hud" id="bottom-hud" hidden data-od-id="bottom-hud">
+      <div class="above-tools"><div class="phase-path" aria-label="探究流程"><span data-phase="observe">1 观察</span><i></i><span data-phase="plan">2 预测与布置</span><i></i><span data-phase="experiment">3 对照运行</span><i></i><span data-phase="result">4 解释</span></div><button class="record-button" id="record-finding" data-od-id="record-finding"><svg><use href="#i-pen"/></svg>记录发现</button></div>
+      <div class="tool-dock">
+        <div class="playback" id="playback"><button id="play-pause" class="play-button" aria-label="播放模拟" data-od-id="play-pause"><svg><use href="#i-play"/></svg></button><div class="play-options"><button id="step-round" class="step-button" data-od-id="step-round"><svg><use href="#i-step"/></svg>下一轮</button><div class="speeds" aria-label="播放速度"><button data-speed="1" class="selected" aria-pressed="true" data-od-id="speed-1">1×</button><button data-speed="2" aria-pressed="false" data-od-id="speed-2">2×</button><button data-speed="4" aria-pressed="false" data-od-id="speed-4">4×</button></div><select id="speed-select" class="speed-select" aria-label="播放速度" data-od-id="speed-select"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></div></div>
+        <div class="budget" id="budget" hidden><span>行动预算</span><strong><b id="budget-value">6</b><small> / 6 点</small></strong></div>
+        <div class="tools" id="tools" aria-label="干预工具">
+          <button class="tool" data-tool="grass" data-od-id="tool-grass"><svg><use href="#i-leaf"/></svg><span>补种草地<small>2 点</small></span></button>
+          <button class="tool" data-tool="water" data-od-id="tool-water"><svg><use href="#i-water"/></svg><span>设置水源<small>3 点</small></span></button>
+          <button class="tool" data-tool="deer" data-od-id="tool-deer"><svg><use href="#i-deer"/></svg><span>增放鹿群<small>2 点</small></span></button>
+          <button class="tool" data-tool="wolf" data-od-id="tool-wolf"><svg><use href="#i-wolf"/></svg><span>引入狼群<small>3 点</small></span></button>
+        </div>
+        <div class="plan-edits" id="plan-edits" hidden><button class="icon-button" id="undo-action" aria-label="撤销上一步" title="撤销上一步" data-od-id="undo-action"><svg><use href="#i-back"/></svg></button><button id="clear-actions" data-od-id="clear-actions">清空</button></div>
+        <button class="primary advance" id="advance" data-od-id="advance-phase">观察中 <svg><use href="#i-lock"/></svg></button>
+      </div>
+      <div class="dock-foot"><span id="dock-tip">先完成原岛观察，再使用工具</span><span>模型轮次 ≠ 真实天数 <span class="foot-divider">·</span> 交互原型</span></div>
+    </footer>
+    <div class="prototype-label" id="prototype-label">可交互设计原型 · 场景为示意</div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden data-od-id="feedback-toast"></div>
+  </main>
+
+  <dialog id="notebook" class="notebook" data-od-id="observation-notebook">
+    <div class="book-header"><div><span class="eyebrow">生态岛行动 / 野外档案</span><h2>我们小队的观察手册</h2><p id="book-subtitle"></p></div><button class="icon-button" data-close="notebook" aria-label="合上手册" data-od-id="close-notebook"><svg><use href="#i-close"/></svg></button></div>
+    <nav class="book-tabs" aria-label="手册内容"><button data-tab="notes" class="selected" data-od-id="tab-notes">观察记录 <span id="tab-note-count">0</span></button><button data-tab="compare" data-od-id="tab-compare">原岛与方案</button><button data-tab="plan" data-od-id="tab-plan">预测与行动</button><button data-tab="report" data-od-id="tab-report">证据与报告</button></nav>
+    <div class="book-content" id="book-content" data-od-id="notebook-content"></div>
+    <footer class="book-footer"><span id="save-status">进度仅保存在这台电脑</span><button id="save-progress" data-od-id="save-progress"><svg><use href="#i-save"/></svg>保存进度</button></footer>
+  </dialog>
+
+  <dialog id="hypothesis-dialog" class="small-dialog paper" data-od-id="hypothesis-dialog"><form id="hypothesis-form"><div class="dialog-heading"><span class="eyebrow">布置前，先说说你们的想法</span><button type="button" class="icon-button" data-close="hypothesis-dialog" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div><h2>我们预测……因为……</h2><p>把猜想写清楚，之后才能用观察检验它。</p><label>我们预测<textarea id="prediction-input" rows="3" maxlength="500" placeholder="例如：补种草地后，第 24 轮的鹿会比原岛更多。" data-od-id="prediction-input"></textarea></label><label>因为<textarea id="reason-input" rows="3" maxlength="500" placeholder="例如：草地是鹿的食物，食物变化可能影响鹿的数量。" data-od-id="reason-input"></textarea></label><p class="form-hint" id="variable-hint">建议首轮只改变一种条件，方便解释变化。</p><p class="form-error" id="hypothesis-error" role="alert" hidden>请把预测和原因都写下来，再执行方案。</p><button class="primary full" type="submit" data-od-id="save-hypothesis">保存预测，返回岛屿<svg><use href="#i-check"/></svg></button></form></dialog>
+
+  <dialog id="record-dialog" class="small-dialog paper" data-od-id="record-dialog"><form id="record-form"><div class="dialog-heading"><span class="eyebrow">把发现留在这一轮</span><button type="button" class="icon-button" data-close="record-dialog" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div><h2>我们发现了什么？</h2><div id="record-snapshot" class="snapshot"></div><label>观察记录<textarea id="record-input" rows="4" maxlength="1000" required placeholder="谁变多或变少了？你们看到了哪些联系？" data-od-id="observation-input"></textarea></label><p class="form-hint">自动保存当前轮次、天气和生态读数。</p><button class="primary full" type="submit" data-od-id="save-observation">记入手册<svg><use href="#i-check"/></svg></button></form></dialog>
+
+  <dialog id="roles-dialog" class="small-dialog paper" data-od-id="roles-dialog"><div class="dialog-heading"><span class="eyebrow">每个人，都换个角度看看</span><button class="icon-button" data-close="roles-dialog" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div><h2>三人小队，轮换分工</h2><div id="role-list"></div><p class="form-hint">完成一个阶段后换一次角色，电脑仍由一人操作。</p><button id="rotate-now" class="primary full" data-od-id="rotate-now">轮换到下一位<svg><use href="#i-rotate"/></svg></button></dialog>
+
+  <dialog id="help-dialog" class="small-dialog paper" data-od-id="help-dialog"><div class="dialog-heading"><span class="eyebrow">探究不是寻找最高分</span><button class="icon-button" data-close="help-dialog" aria-label="关闭"><svg><use href="#i-close"/></svg></button></div><h2>让变化有证据，让解释有依据。</h2><ol class="help-steps"><li><b>先观察原岛</b><span>播放或逐轮前进，24 轮是模型时间，不是真实天数。</span></li><li><b>预测，再布置</b><span>预算 6 点。选工具，再点岛上的虚线位置；可撤销，运行后不能追加。</span></li><li><b>进行公平对照</b><span>方案从相同原始环境重新开始，沿用相同天气与随机过程。</span></li><li><b>用记录支持解释</b><span>手册里对照两次观察。鹿或狼多，不代表方案一定更好。</span></li></ol><p class="form-hint">这是交互设计原型。岛屿位置与数值用于演示，不能作为真实生态结论。正式版由生态模型驱动。</p></dialog>
+</body>
+</html>
