@@ -1,0 +1,212 @@
+// 导演（纯计算）：把一轮的模型记录（上一轮快照 + 这一轮快照 + 这一轮的 log）排成画面要演的动作时间表。
+// 不依赖 three，也不访问 DOM。时间用一轮的比例表示：0–1，允许延伸到 1.5。
+import { distance, random } from '../simulation.ts';
+import type { Snapshot, Species } from '../simulation.ts';
+import { animalSpot, cellCenter, pondEdge } from './layout.ts';
+import type { Point } from './layout.ts';
+
+export type Speed = 1 | 2 | 4;
+export interface DirectOptions { speed: Speed; reduced: boolean; sources: number[] } // sources = 水源点所在地块 id
+export type Act = 'move' | 'graze' | 'browse' | 'drink' | 'lunge' | 'strike' | 'feed' | 'return' | 'startle' | 'collapse' | 'appear';
+export type Gait = 'walk' | 'trot' | 'gallop';
+export interface Beat { id: number; act: Act; t0: number; t1: number; from?: Point; to?: Point; gait?: Gait; face?: Point }
+export interface GrassTween { cell: number; before: number; regrown: number; after: number }
+export type TagKind = 'kill' | 'starve' | 'birth';
+export interface Tag { cell: number; kind: TagKind; count: number; t: number }
+export interface Death { id: number; species: 'deer' | 'wolf'; at: Point; t: number; cause: 'hunt' | 'starve' }
+export type Activity = 'graze' | 'browse' | 'drink' | 'chase' | 'startle' | 'newborn' | 'idle';
+export interface RoundScript {
+  round: number; durationMs: number;
+  beats: Beat[]; grass: GrassTween[]; tags: Tag[]; deaths: Death[];
+  activity: Record<number, Activity>; // 本轮结束时仍活着的每只动物
+}
+
+const TAU = Math.PI * 2;
+// 时间窗边界（设计稿 6.2）。都写成字面量，避免浮点求和带来的误差。
+const MOVE_END = .4;
+const GRAZE_END = .62;
+const DYING = .18; // 倒下的时长
+const TAG_T = .8;
+const APPEAR: [number, number] = [.85, 1];
+const LUNGE_OK: [number, number] = [.62, .7], STRIKE: [number, number] = [.7, .75], PREY_FALL: [number, number] = [.72, .8];
+const FEED: [number, number] = [.8, 1.25], RETURN_OK: [number, number] = [1.25, 1.45];
+const LUNGE_MISS: [number, number] = [.64, .72], RETURN_MISS: [number, number] = [.72, .8], STARTLE: [number, number] = [.68, .78];
+const DRINK_WALK: [number, number] = [.64, .74], DRINK: [number, number] = [.74, .98];
+const QUICK_FALL: [number, number] = [.4, .5]; // 4 倍速与减少动效
+// 同一时刻开始的动作按这个顺序排（例如减少动效时移动和倒下都从 .4 开始，移动在前）
+const ACT_ORDER: Act[] = ['move', 'graze', 'browse', 'lunge', 'startle', 'strike', 'collapse', 'drink', 'feed', 'return', 'appear'];
+
+const add = (a: Point, b: Point): Point => ({ x: a.x + b.x, z: a.z + b.z });
+const sub = (a: Point, b: Point): Point => ({ x: a.x - b.x, z: a.z - b.z });
+const mul = (a: Point, k: number): Point => ({ x: a.x * k, z: a.z * k });
+function unit(v: Point, fallbackAngle: number): Point {
+  const l = Math.hypot(v.x, v.z);
+  return l > 1e-9 ? { x: v.x / l, z: v.z / l } : { x: Math.cos(fallbackAngle), z: Math.sin(fallbackAngle) };
+}
+
+function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
+  const { seed, round, cells, log } = next;
+  const full = o.speed !== 4 && !o.reduced; // 完整演出（1、2 倍速）
+  const drinking = o.speed === 1 && !o.reduced;
+  const beats: Beat[] = [];
+  const beat = (b: Beat) => { beats.push(b); };
+  const lastEnd = new Map<number, number>(); // 每只动物最后一个动作的结束时间（不含倒下）
+  const touch = (id: number, t1: number) => lastEnd.set(id, Math.max(lastEnd.get(id) ?? 0, t1));
+
+  const species = new Map<number, Species>();
+  for (const a of prev.animals) species.set(a.id, a.species);
+  for (const a of next.animals) species.set(a.id, a.species);
+  // 移动后所在地块：prev 里的每只动物（包括本轮死去的）在 log.moves 里都有一条
+  const cellAfter = new Map<number, number>();
+  for (const a of next.animals) cellAfter.set(a.id, a.cell);
+  for (const m of log.moves) cellAfter.set(m.id, m.to);
+  const spot = (id: number) => animalSpot(seed, id, cells[cellAfter.get(id)!]);
+
+  // 移动 [0, .4]
+  const hunters = new Set(log.hunts.map(x => x.wolf));
+  for (const m of log.moves) {
+    const sp = species.get(m.id);
+    const gait: Gait = sp === 'wolf' && hunters.has(m.id) ? 'trot' : 'walk';
+    const t0 = o.reduced ? MOVE_END : 0;
+    beat({ id: m.id, act: 'move', t0, t1: MOVE_END, from: animalSpot(prev.seed, m.id, prev.cells[m.from]), to: animalSpot(seed, m.id, cells[m.to]), gait });
+    touch(m.id, MOVE_END);
+  }
+
+  // 草量过渡
+  const eaten = new Array<number>(cells.length).fill(0);
+  for (const g of log.grazed) eaten[g.cell] += g.amount;
+  const grass: GrassTween[] = cells.map((c, i) => ({ cell: c.id, before: prev.cells[i].grass, regrown: c.grass + eaten[i], after: c.grass }));
+
+  // 吃草 [.4, .62]：灌木够高时一部分改为啃灌木
+  const activity: Record<number, Activity> = {};
+  const feeding = new Map<number, 'graze' | 'browse'>();
+  for (const g of log.grazed) {
+    const act = grass[g.cell].regrown >= .6 && random(seed, round, g.deer, 62) < .35 ? 'browse' : 'graze';
+    feeding.set(g.deer, act);
+    if (full) {
+      const p = spot(g.deer);
+      beat({ id: g.deer, act, t0: MOVE_END, t1: GRAZE_END, from: p, to: p });
+      touch(g.deer, GRAZE_END);
+    }
+  }
+
+  // 捕猎 [.62, .85]
+  const deaths: Death[] = [];
+  const killed = new Set(log.hunts.filter(x => x.success).map(x => x.deer));
+  const targets = new Set(log.hunts.map(x => x.deer));
+  const startled = new Set<number>();
+  const fall = (id: number, at: Point, t: [number, number], cause: Death['cause']) => {
+    beat({ id, act: 'collapse', t0: t[0], t1: t[1], from: at, to: at });
+    deaths.push({ id, species: species.get(id)!, at, t: t[0], cause });
+  };
+  for (const x of log.hunts) {
+    const wolf = spot(x.wolf), prey = animalSpot(seed, x.deer, cells[x.deerCell]);
+    const towardWolf = unit(sub(wolf, prey), random(seed, round, x.wolf, 63) * TAU);
+    if (x.success) {
+      if (full) {
+        const reach = add(prey, mul(towardWolf, .6));
+        beat({ id: x.wolf, act: 'lunge', t0: LUNGE_OK[0], t1: LUNGE_OK[1], from: wolf, to: reach, gait: 'gallop', face: prey });
+        beat({ id: x.wolf, act: 'strike', t0: STRIKE[0], t1: STRIKE[1], from: reach, to: reach, face: prey });
+        beat({ id: x.wolf, act: 'feed', t0: FEED[0], t1: FEED[1], from: reach, to: reach, face: prey });
+        beat({ id: x.wolf, act: 'return', t0: RETURN_OK[0], t1: RETURN_OK[1], from: reach, to: wolf, gait: 'walk' });
+        touch(x.wolf, RETURN_OK[1]);
+        fall(x.deer, prey, PREY_FALL, 'hunt');
+      } else fall(x.deer, prey, QUICK_FALL, 'hunt');
+    } else {
+      if (full) {
+        const stop = add(wolf, mul(sub(prey, wolf), .35));
+        beat({ id: x.wolf, act: 'lunge', t0: LUNGE_MISS[0], t1: LUNGE_MISS[1], from: wolf, to: stop, gait: 'trot', face: prey });
+        beat({ id: x.wolf, act: 'return', t0: RETURN_MISS[0], t1: RETURN_MISS[1], from: stop, to: wolf, gait: 'walk' });
+        touch(x.wolf, RETURN_MISS[1]);
+      }
+      // 同一只鹿一轮只惊跳一次（方向取第一只扑空的狼），被捕食的鹿不惊跳
+      if (!killed.has(x.deer) && !startled.has(x.deer)) {
+        startled.add(x.deer);
+        if (full) {
+          const away = mul(towardWolf, -1);
+          beat({ id: x.deer, act: 'startle', t0: STARTLE[0], t1: STARTLE[1], from: prey, to: add(prey, mul(away, .8)), face: wolf });
+          touch(x.deer, STARTLE[1]);
+        }
+      }
+    }
+  }
+
+  // 饿死：在自己最后一个动作结束后（不早于 .62）倒下
+  for (const id of log.starved) {
+    const t0 = full ? Math.max(GRAZE_END, lastEnd.get(id) ?? 0) : QUICK_FALL[0];
+    fall(id, spot(id), full ? [t0, Math.round((t0 + DYING) * 1000) / 1000] : QUICK_FALL, 'starve');
+  }
+
+  // 喝水（仅 1 倍速、不减少动效）：每个水源点取最多 3 只
+  const drinkers = new Set<number>(), newborn = new Set(log.births.map(b => b.child));
+  if (drinking) {
+    for (const src of o.sources) {
+      const pond = cells[src];
+      const near = next.animals
+        .filter(a => a.species === 'deer' && !targets.has(a.id) && !newborn.has(a.id) && !drinkers.has(a.id))
+        .filter(a => distance(cells[a.cell], pond) <= 1.05) // 网格距离：池塘所在地块及紧邻地块
+        .sort((a, b) => random(seed, round, a.id, 61) - random(seed, round, b.id, 61) || a.id - b.id)
+        .slice(0, 3);
+      near.forEach((a, k) => {
+        drinkers.add(a.id);
+        const edge = pondEdge(pond, k);
+        beat({ id: a.id, act: 'move', t0: DRINK_WALK[0], t1: DRINK_WALK[1], from: spot(a.id), to: edge, gait: 'walk' });
+        beat({ id: a.id, act: 'drink', t0: DRINK[0], t1: DRINK[1], from: edge, to: edge, face: cellCenter(pond) });
+      });
+    }
+  }
+
+  // 收尾：新生幼崽出现在父母身边
+  const tagCount = new Map<string, Tag>();
+  const tag = (cell: number, kind: TagKind) => {
+    const key = `${cell}:${kind}`, t = tagCount.get(key);
+    if (t) t.count++; else tagCount.set(key, { cell, kind, count: 1, t: TAG_T });
+  };
+  for (const b of log.births) {
+    const a = random(seed, round, b.child, 64) * TAU;
+    const p = add(spot(b.parent), { x: .5 * Math.cos(a), z: .5 * Math.sin(a) });
+    beat({ id: b.child, act: 'appear', t0: APPEAR[0], t1: APPEAR[1], from: p, to: p });
+    tag(cellAfter.get(b.parent)!, 'birth');
+  }
+  for (const x of log.hunts) if (x.success) tag(x.deerCell, 'kill');
+  for (const id of log.starved) tag(cellAfter.get(id)!, 'starve');
+
+  // 动作标签：喝水 > 追捕 > 受惊 > 新生 > 吃草/啃灌木（鹿）> 休息
+  for (const a of next.animals) {
+    activity[a.id] = drinkers.has(a.id) ? 'drink'
+      : hunters.has(a.id) ? 'chase'
+      : startled.has(a.id) ? 'startle'
+      : newborn.has(a.id) || a.born === next.round ? 'newborn'
+      : feeding.get(a.id) ?? 'idle';
+  }
+
+  const order = (b: Beat) => ACT_ORDER.indexOf(b.act);
+  beats.sort((a, b) => a.t0 - b.t0 || a.id - b.id || order(a) - order(b));
+  deaths.sort((a, b) => a.t - b.t || a.id - b.id);
+  const kinds: TagKind[] = ['kill', 'starve', 'birth'];
+  const tags = [...tagCount.values()].sort((a, b) => a.cell - b.cell || kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+  return { round: next.round, durationMs: 1500 / o.speed, beats, grass, tags, deaths, activity };
+}
+
+export function directRound(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
+  return plan(prev, next, o);
+}
+
+export function stillFrame(prev: Snapshot | null, next: Snapshot, o: DirectOptions): RoundScript {
+  const grass = next.cells.map(c => ({ cell: c.id, before: c.grass, regrown: c.grass, after: c.grass }));
+  if (!prev) {
+    const activity: Record<number, Activity> = {};
+    for (const a of next.animals) activity[a.id] = a.born === next.round ? 'newborn' : 'idle';
+    return { round: next.round, durationMs: 1500 / o.speed, beats: [], grass, tags: [], deaths: [], activity };
+  }
+  const script = plan(prev, next, o);
+  return { ...script, beats: [], grass };
+}
+
+export function shouldAnimate(lastShown: Snapshot | null, previous: Snapshot | null, next: Snapshot): boolean {
+  return previous !== null && lastShown === previous && next.round === previous.round + 1;
+}
+
+export function juvenileScale(born: number | undefined, round: number): number {
+  return born === undefined ? 1 : .5 + .5 * Math.min(1, (round - born) / 5);
+}
