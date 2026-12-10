@@ -39,7 +39,7 @@ const FEED: [number, number] = [.8, 1.25], RETURN_OK: [number, number] = [1.25, 
 const LUNGE_MISS: [number, number] = [.64, .72], RETURN_MISS: [number, number] = [.72, .8], STARTLE: [number, number] = [.68, .78];
 const DRINK_WALK: [number, number] = [.64, .74], DRINK: [number, number] = [.74, .98];
 const QUICK_FALL: [number, number] = [.4, .5]; // 4 倍速与减少动效
-const WEAK_GAP = .05; // 饿死的动物停下到倒下之间至少隔这么久
+const WEAK_STOP = .35; // 4 倍速时饿死的动物在这时停下：比倒下（.4）早 .05
 // 同一时刻开始的动作按这个顺序排（例如减少动效时移动和倒下都从 .4 开始，移动在前）
 const ACT_ORDER: Act[] = ['move', 'graze', 'browse', 'lunge', 'startle', 'strike', 'collapse', 'drink', 'feed', 'return', 'appear'];
 
@@ -98,7 +98,7 @@ function plan(prev: Snapshot, next: Snapshot, o: DirectOptions): RoundScript {
     const sp = species.get(m.id), weak = starving.has(m.id);
     const gait: Gait = sp === 'wolf' && hunters.has(m.id) && !weak ? 'trot' : 'walk';
     // 4 倍速时倒下从 .4 开始：饿死的动物提前到 .35 停下；减少动效时移动照旧是零长度
-    const t1 = weak && !full && !o.reduced ? QUICK_FALL[0] - WEAK_GAP : MOVE_END, t0 = o.reduced ? t1 : 0;
+    const t1 = weak && !full && !o.reduced ? WEAK_STOP : MOVE_END, t0 = o.reduced ? t1 : 0;
     beat({ id: m.id, act: 'move', t0, t1, from: standSpot(prev.seed, m.id, prev.cells[m.from], o.sources), to: standSpot(seed, m.id, cells[m.to], o.sources), gait, ...(weak && !o.reduced ? { ease: 'out' as const } : {}) });
     touch(m.id, t1);
   }
