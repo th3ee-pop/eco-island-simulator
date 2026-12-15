@@ -46,7 +46,7 @@
 
 开发目录的许可位于 `public/licenses/`，课堂离线包位于 `dist/licenses/`。设计稿与开发源文件保留在工程目录，课堂包仅包含运行所需文件。
 
-- [Kenney Nature Kit](https://kenney.nl/assets/nature-kit)：树木、岩石、灌木与独木舟，CC0。原许可见 `public/licenses/Kenney-Nature-Kit.txt`。
+- 场景中的树木、岩石、营地等为代码绘制的纸艺卡片；`public/art/` 中如有同名 PNG 会替换对应卡片（需在 `public/art/manifest.json` 中列出该名字）。
 - [Quaternius Ultimate Animated Animals](https://quaternius.com/packs/ultimateanimatedanimals.html)：鹿、狼及骨骼动画，CC0。出处见 `public/licenses/Quaternius-Animals.txt`。
 - Noto Sans SC 与 IBM Plex Mono 字体，SIL Open Font License。
 - Three.js、React 与 Phosphor 图标许可随 `dist/licenses` 提供。

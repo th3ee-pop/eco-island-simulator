@@ -1,64 +1,155 @@
 import {useEffect,useRef,useState} from 'react';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {clone} from 'three/addons/utils/SkeletonUtils.js';
-import {type Snapshot,type Tool,random} from './simulation';
-export interface IslandProps {snapshot:Snapshot;tool:Tool|null;planning:boolean;view:number;onCell:(id:number)=>void;onInspect:(text:string)=>void}
-const height=(x:number,z:number)=>.75+Math.sin(x*.29)*.23+Math.cos(z*.35)*.23;
+import {GLTFLoader,type GLTF} from 'three/addons/loaders/GLTFLoader.js';
+import {type Snapshot,type Tool} from './simulation';
+import {SKY,buildPonds,buildSea,buildSky,buildTerrain,paperFibre} from './scene/terrain';
+import {Actors} from './scene/actors';
+import {directRound,grassAt,shouldAnimate,stillFrame,weatherWindow,type Activity,type RoundScript} from './scene/director';
+import {toolFootprint} from './scene/layout';
+import {loadCards,type CardName} from './scene/art';
+import {buildVegetation} from './scene/vegetation';
+import {buildScenery,swayCards} from './scene/scenery';
+import {Tags} from './scene/tags';
+import {Governor,type Level} from './scene/quality';
+export interface IslandProps {
+ snapshot:Snapshot;previous:Snapshot|null;sources:number[];
+ speed:1|2|4;playing:boolean;
+ tool:Tool|null;planning:boolean;view:number;
+ onCell:(id:number)=>void;onInspect:(text:string)=>void;
+}
+const ACTIVITY:Record<Activity,string>={graze:'正在吃草',browse:'正在啃灌木',drink:'正在喝水',chase:'正在追捕',startle:'刚刚受惊逃开',newborn:'刚出生',idle:'在休息'};
+const VIEWS:[number,number,number][]=[[40,44,50],[20,8,25]];// 俯瞰、近地
+// 三种天气的光照、雾、天空渐变与水面色调（tint 是海水/池塘显示值上的乘数）；雨季整体暗约 15%
+// 天空渐变 bg 的上、中、下三档按 haze 的比例偏向雾色，让远处海面和天空在地平线处接上；晴天 haze 为 0，保持原渐变
+interface Look {sun:T.Color;sunI:number;sky:T.Color;ground:T.Color;hemiI:number;fog:T.Color;near:number;tint:T.Vector3;rain:number;bg:T.Color[]}
+const look=(sun:string,sunI:number,sky:string,ground:string,hemiI:number,fog:string,near:number,tint:[number,number,number],rain:number,haze:[number,number,number]):Look=>
+ ({sun:new T.Color(sun),sunI,sky:new T.Color(sky),ground:new T.Color(ground),hemiI,fog:new T.Color(fog),near,tint:new T.Vector3(...tint),rain,bg:SKY.map((c,i)=>new T.Color(c).lerp(new T.Color(fog),haze[i]))});
+const LOOKS:Record<Snapshot['weather'],Look>={
+ sun:look('#fff0cb',3.4,'#fffae7','#476957',2.5,'#cdeae6',60,[1,1,1],0,[0,0,0]),
+ drought:look('#ffd9a0',3.4,'#fff4dc','#857a45',2.5,'#e6dcc0',60,[1.04,1,.9],0,[.9,1,1]),
+ rain:look('#dce8f4',2.9,'#e2edf3','#3f5c58',2.1,'#bfd0d4',40,[.84,.88,.92],1,[.75,.95,1]),
+};
+/** 把 a、b 两种天气按 k 混合写进 out（原地改写，不新建对象）；mixLook(out,x,x,0) 就是复制 x。 */
+function mixLook(out:Look,a:Look,b:Look,k:number):Look{const mix=(x:number,y:number)=>x+(y-x)*k;
+ out.sun.lerpColors(a.sun,b.sun,k);out.sunI=mix(a.sunI,b.sunI);out.sky.lerpColors(a.sky,b.sky,k);out.ground.lerpColors(a.ground,b.ground,k);out.hemiI=mix(a.hemiI,b.hemiI);
+ out.fog.lerpColors(a.fog,b.fog,k);out.near=mix(a.near,b.near);out.tint.lerpVectors(a.tint,b.tint,k);out.rain=mix(a.rain,b.rain);out.bg.forEach((c,i)=>c.lerpColors(a.bg[i],b.bg[i],k));return out;}
+const blankLook=():Look=>mixLook({sun:new T.Color(),sunI:0,sky:new T.Color(),ground:new T.Color(),hemiI:0,fog:new T.Color(),near:0,tint:new T.Vector3(),rain:0,bg:SKY.map(()=>new T.Color())},LOOKS.sun,LOOKS.sun,0);
 export default function Island(props:IslandProps){
  const mount=useRef<HTMLDivElement>(null),current=useRef(props);current.current=props;
  const [status,setStatus]=useState('正在搭建岛屿…');
  useEffect(()=>{
-  const host=mount.current!;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;let renderer:T.WebGLRenderer;
+  const host=mount.current!;const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches||(import.meta.env.DEV&&new URLSearchParams(location.search).has('reduced'));let renderer:T.WebGLRenderer;
   try{renderer=new T.WebGLRenderer({antialias:true,alpha:false});}catch{setStatus('无法启动三维场景。请在支持 WebGL 的浏览器中打开，并启用硬件加速。');return;}
-  renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;renderer.outputColorSpace=T.SRGBColorSpace;renderer.setClearColor('#6bafad');host.append(renderer.domElement);
-  const scene=new T.Scene();scene.fog=new T.Fog('#6bafad',45,110);
-  const camera=new T.PerspectiveCamera(42,1,.1,180);camera.position.set(27,30,34);
-  const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,0,0);controls.enableDamping=true;controls.minDistance=9;controls.maxDistance=65;controls.maxPolarAngle=Math.PI*.47;
-  scene.add(new T.HemisphereLight('#fffae7','#476957',2.5));const sun=new T.DirectionalLight('#fff0cb',3.4);sun.position.set(-15,30,10);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-25,right:25,top:25,bottom:-25,near:1,far:80});sun.shadow.bias=-.001;scene.add(sun);
-  const mesh=(g:T.BufferGeometry,color:string,parent:T.Object3D=scene)=>{const m=new T.Mesh(g,new T.MeshStandardMaterial({color,roughness:.9,flatShading:true}));m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;};
-  const sea=mesh(new T.PlaneGeometry(250,250),'#6caeae');sea.rotation.x=-Math.PI/2;sea.position.y=-.22;sea.castShadow=false;
-  const coast=mesh(new T.CylinderGeometry(13.7,15,1.25,15),'#dec79d');coast.position.y=-.05;
-  const groundGeo=new T.CircleGeometry(12.3,48);groundGeo.rotateX(-Math.PI/2);const pos=groundGeo.attributes.position;for(let i=0;i<pos.count;i++){const x=pos.getX(i),z=pos.getZ(i);pos.setY(i,height(x,z));}groundGeo.computeVertexNormals();const ground=mesh(groundGeo,'#9daa6c');ground.userData.land=true;
-  const patches:T.Mesh[]=[];for(const c of props.snapshot.cells){const p=mesh(new T.CircleGeometry(1.62,6),'#91a85b');p.rotation.x=-Math.PI/2;p.position.set(c.x*2.7,height(c.x*2.7,c.z*2.7)+.025,c.z*2.7);p.userData.cell=c.id;patches.push(p);}
-  const waters=new T.Group();scene.add(waters);
-  const ring=mesh(new T.RingGeometry(1.25,1.39,40),'#fff8cf');ring.rotation.x=-Math.PI/2;ring.visible=false;ring.castShadow=false;
-  const pier=mesh(new T.BoxGeometry(2,.25,5),'#997857');pier.position.set(1,.28,13.6);
-  const tent=new T.Group();scene.add(tent);const cloth=mesh(new T.ConeGeometry(1.8,2.3,3),'#e6a252',tent);cloth.rotation.y=Math.PI/2;cloth.position.y=1.15;tent.position.set(-8,height(-8,5),5);const door=mesh(new T.PlaneGeometry(.7,1.2),'#493f33',tent);door.position.set(.05,.7,.91);
-  const loader=new GLTFLoader();let disposed=false;const mixers=new Map<number,T.AnimationMixer>();const actors=new Map<number,T.Group>();const targets=new Map<number,T.Vector3>();let templates:Record<string,{scene:T.Group;animations:T.AnimationClip[]}>={};
-  const normalize=(obj:T.Object3D,size:number)=>{const box=new T.Box3().setFromObject(obj),s=box.getSize(new T.Vector3());obj.scale.multiplyScalar(size/Math.max(s.y,.001));const b=new T.Box3().setFromObject(obj);obj.position.y-=b.min.y;obj.traverse(o=>{if(o instanceof T.Mesh){o.castShadow=true;o.receiveShadow=true;}});};
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;renderer.outputColorSpace=T.SRGBColorSpace;host.append(renderer.domElement);
+  const scene=new T.Scene();const sky=buildSky(scene);
+  const camera=new T.PerspectiveCamera(42,1,.1,500);camera.position.set(...VIEWS[0]);
+  const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,0,0);controls.enableDamping=true;controls.minDistance=10;controls.maxDistance=100;controls.maxPolarAngle=Math.PI*.47;
+  const hemi=new T.HemisphereLight('#fffae7','#476957',2.5);scene.add(hemi);const sun=new T.DirectionalLight('#fff0cb',3.4);sun.position.set(-15,30,10);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-34,right:34,top:34,bottom:-34,near:1,far:100});sun.shadow.bias=-.001;scene.add(sun);
+  const fibre=paperFibre();
+  const terrain=buildTerrain(fibre);scene.add(terrain.group);const discs=terrain.cellDiscs;
+  const sea=buildSea(camera);scene.add(sea.mesh);
+  const ponds=buildPonds();scene.add(ponds.group);
+  const tags=new Tags(host,scene,reduced);
+  const loader=new GLTFLoader();let disposed=false,actors:Actors|null=null,templates:GLTF[]=[];
   const asset=(name:string)=>loader.loadAsync(`${import.meta.env.BASE_URL}models/${name}`);
-  Promise.all([asset('Deer.gltf'),asset('Wolf.gltf')]).then(([deer,wolf])=>{if(disposed)return;templates={deer,wolf};last=undefined;setStatus('');sync();}).catch(()=>setStatus('动物模型未能载入。请检查本地模型文件，然后刷新页面。'));
-  const scenery=[['tree_oak.glb',3.3],['tree_pineRoundA.glb',3.7],['rock_largeA.glb',1.5],['plant_bush.glb',.6]] as const;
-  scenery.forEach(([file,size],k)=>asset(file).then(g=>{if(disposed)return;for(let i=0;i<(k<2?8:7);i++){const angle=(i/(k<2?8:7)*Math.PI*2)+k*.32;const r=k<2?10.8:11.7;const obj=g.scene.clone(true);normalize(obj,size*(.75+random(2,k,i)*.5));obj.position.add(new T.Vector3(Math.cos(angle)*r,height(Math.cos(angle)*r,Math.sin(angle)*r),Math.sin(angle)*r));obj.rotation.y=i*1.7;scene.add(obj);}}).catch(()=>{}));
-  asset('canoe.glb').then(g=>{if(disposed)return;normalize(g.scene,.6);g.scene.position.add(new T.Vector3(3,-.1,14.3));scene.add(g.scene);}).catch(()=>{});
-  let last:Snapshot|undefined,lastView=-1;
-  function sync(){const s=current.current.snapshot;if(last===s)return;last=s;
-   patches.forEach((p,i)=>{(p.material as T.MeshStandardMaterial).color.set('#b5a276').lerp(new T.Color('#779a4f'),s.cells[i].grass);});
-   waters.children.slice().forEach(o=>{waters.remove(o);if(o instanceof T.Mesh){o.geometry.dispose();(o.material as T.Material).dispose();}});
-   for(const c of s.cells.filter(c=>c.water)){const p=mesh(new T.CircleGeometry(.43,16),'#63c7ca',waters);p.rotation.x=-Math.PI/2;p.position.set(c.x*2.7,height(c.x*2.7,c.z*2.7)+.05,c.z*2.7);}
-   const ids=new Set(s.animals.map(a=>a.id));for(const [id,obj]of actors)if(!ids.has(id)){scene.remove(obj);mixers.get(id)?.stopAllAction();mixers.delete(id);actors.delete(id);targets.delete(id);}
-   for(const a of s.animals){if(!templates[a.species])continue;const c=s.cells[a.cell],x=c.x*2.7+(random(1,0,a.id)-.5)*1.6,z=c.z*2.7+(random(1,1,a.id)-.5)*1.6;const target=new T.Vector3(x,height(x,z)+.06,z);targets.set(a.id,target);
-    if(!actors.has(a.id)){const root=new T.Group(),model=clone(templates[a.species].scene);normalize(model,a.species==='deer'?1.25:.8);root.add(model);root.position.copy(target);root.userData.animal=a.id;scene.add(root);actors.set(a.id,root);const mixer=new T.AnimationMixer(model);const clip=templates[a.species].animations.find(c=>c.name==='Walk');if(clip)mixer.clipAction(clip).play();mixers.set(a.id,mixer);}
+  Promise.all([asset('Deer.gltf'),asset('Wolf.gltf')]).then(([deer,wolf])=>{templates=[deer,wolf];if(disposed)return;actors=new Actors(scene,{deer,wolf},reduced);setStatus('');}).catch(()=>{if(!disposed)setStatus('动物模型未能载入。请检查本地模型文件，然后刷新页面。');});
+  const governor=new Governor();// 自动降级，见下方 degrade
+  // 卡片贴图载入后再建植被和布景；卸载早于载入完成时只释放贴图
+  let cards:Record<CardName,T.Texture>|null=null,vegetation:ReturnType<typeof buildVegetation>|null=null,scenery:ReturnType<typeof buildScenery>|null=null;
+  loadCards().then(c=>{if(disposed){Object.values(c).forEach(t=>t.dispose());return;}
+   cards=c;vegetation=buildVegetation(c,current.current.snapshot.cells);scenery=buildScenery(c,fibre);scene.add(vegetation.group,scenery.group);ponds.addReeds(c);
+   if(governor.level>=3)vegetation.setDensityScale(.5);// 载入前已降到第 3 级：补上草丛减半
+   swayCards(vegetation.group,.06);scenery.setRain(rainNow);// 草丛、灌木、小树苗的上半部分随风摇摆；布景晚到时补上当前雨量
+  }).catch(e=>console.error('纸板卡片未能载入',e));
+  let lastShown:Snapshot|null=null,lastView=-1,lastGrass:Snapshot|null=null,lastPonds:string|null=null,lastSky:Snapshot['weather']|null=null,lastMeadow:Snapshot|null=null;
+  // 正在演的一轮：植被跟着它的时间表先被吃、再长回；grassBuf 每帧复用
+  let round:{script:RoundScript;start:number;quick:boolean}|null=null;const grassBuf:number[]=[];
+  // 天气：演出时在一轮的 .85–1 段从上一轮的天气过渡到这一轮；切镜（或模型未载入）时直接到位
+  // cur 是此刻画面上的天气；from 是这次过渡的起点（开始过渡时从 cur 复制，所以上一段没走完也能接着过渡，不会跳）
+  const fog=scene.fog as T.Fog,atmo={fog:fog.color,near:fog.near,far:fog.far,tint:new T.Vector3()};
+  const cur=blankLook(),from=blankLook();
+  let wTo:Snapshot['weather']='sun',wT0=0,wT1=0,wSnap:Snapshot|null=null,wK=-1,rainNow=0;
+  function apply(l:Look){
+   sun.color.copy(l.sun);sun.intensity=l.sunI;hemi.color.copy(l.sky);hemi.groundColor.copy(l.ground);hemi.intensity=l.hemiI;
+   fog.color.copy(l.fog);fog.near=atmo.near=l.near;atmo.tint.copy(l.tint);sea.setAtmosphere(atmo);ponds.setTint(atmo.tint);
+   rainNow=l.rain;sea.setRain(rainNow);ponds.setRain(rainNow);scenery?.setRain(rainNow);sky.setSky(l.bg[0],l.bg[1],l.bg[2]);}
+  function weather(now:number,s:Snapshot,prev:Snapshot|null){
+   if(wSnap!==s){wSnap=s;const r=round&&round.start===now&&prev?round.script:null;// 本帧刚开演的一轮
+    // 只有天气真的变了（或上一段过渡还没走完）才在 .85–1 段过渡；天气没变就什么都不做；切镜直接到位
+    const w=weatherWindow(r&&{start:now,durationMs:r.durationMs},prev?.weather??s.weather,s.weather,wT1);
+    if(w){mixLook(from,cur,cur,0);[wT0,wT1]=w;wK=-1;}
+    else if(wTo!==s.weather||wK!==1){wT0=wT1=0;wK=-1;}
+    wTo=s.weather;}
+   const k=wT1>wT0?T.MathUtils.smoothstep(now,wT0,wT1):1;if(k===wK)return;wK=k;apply(mixLook(cur,from,LOOKS[wTo],k));}
+  function sync(now:number){const p=current.current,s=p.snapshot;
+   ponds.set(p.sources,s.cells);
+   if(vegetation){const k=p.sources.join(',');if(k!==lastPonds){lastPonds=k;vegetation.setPonds(p.sources);}}// 水源点地块上的花草挪到池塘外圈
+   if(scenery&&lastSky!==s.weather){lastSky=s.weather;scenery.setWeather(s.weather,reduced);}
+   if(scenery&&lastMeadow!==s){lastMeadow=s;scenery.setMeadows(s);}// 蝴蝶每轮按快照换地块
+   if(actors&&lastShown!==s){// 模型载入前不记 lastShown，载入后的第一帧直接摆出当前轮
+    const o={speed:p.speed,reduced,sources:p.sources};
+    tags.release(now);// 上一张静止画面留着的纸签开始淡出
+    if(p.previous&&shouldAnimate(lastShown,p.previous,s)){const script=directRound(p.previous,s,o);actors.play(script,p.previous,s,now);round={script,start:now,quick:p.speed===4||reduced};tags.show(script.tags,s.cells,now,script.durationMs);}
+    else{const still=stillFrame(p.previous,s,o);actors.jump(still,s,now,p.previous);round=null;lastGrass=null;
+     tags.clear();tags.show(still.tags.map(t=>({...t,t:0})),s.cells,now,still.durationMs,true);}// 切镜（含回看跳转）：当轮纸签立即出现，一直留到画面换到别的快照
+    lastShown=s;
    }
-   sun.color.set(s.weather==='drought'?'#ffd79c':s.weather==='rain'?'#ddeafa':'#fff0cb');sun.intensity=s.weather==='rain'?2:3.4;
+   weather(now,s,p.previous);
+   if(!vegetation)return;
+   if(round){const t=Math.min(1,(now-round.start)/round.script.durationMs);
+    for(const g of round.script.grass)grassBuf[g.cell]=g.before===g.after&&g.regrown===g.after?g.after:grassAt(g,t,round.quick);
+    vegetation.setGrass(grassBuf,s.weather);lastGrass=s;if(t>=1)round=null;}
+   else if(lastGrass!==s){lastGrass=s;vegetation.setGrass(s.cells.map(c=>c.grass),s.weather);}
   }
-  const rainGeo=new T.BufferGeometry(),rainPos=new Float32Array(450*3);for(let i=0;i<450;i++){rainPos[i*3]=(random(4,0,i)-.5)*30;rainPos[i*3+1]=random(4,1,i)*18;rainPos[i*3+2]=(random(4,2,i)-.5)*30;}rainGeo.setAttribute('position',new T.BufferAttribute(rainPos,3));const rain=new T.Points(rainGeo,new T.PointsMaterial({color:'#dbf4f4',size:.06,transparent:true,opacity:.65}));scene.add(rain);
+  // 悬停高亮：记下悬停的地块，每帧按当前工具和阶段刷新，换工具或离开规划阶段时自动清掉
+  let hover=-1,lit='';
+  function highlight(){const p=current.current;const ids=p.planning&&p.tool&&hover>=0?toolFootprint(p.snapshot.cells,hover,p.tool):[];const key=ids.join(',');if(key===lit)return;lit=key;const on=new Set(ids);
+   discs.forEach((d,i)=>{(d.material as T.MeshBasicMaterial).opacity=on.has(i)?.45:0;d.children[0].visible=on.has(i);});}
   const ray=new T.Raycaster(),pointer=new T.Vector2();let down={x:0,y:0};
-  function hit(e:PointerEvent){const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);return ray.intersectObjects([...patches,...actors.values(),ground],true);}
+  function cast(e:PointerEvent,objects:T.Object3D[]){const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);return ray.intersectObjects(objects,true);}
+  const cellAt=(e:PointerEvent)=>{const h=cast(e,discs)[0];return h?h.object.userData.cell as number:-1;};
   const onDown=(e:PointerEvent)=>{down={x:e.clientX,y:e.clientY};};
-  const onMove=(e:PointerEvent)=>{if(!current.current.planning||!current.current.tool){ring.visible=false;return;}const h=hit(e).find(h=>h.object.userData.cell!==undefined);ring.visible=!!h;if(h)ring.position.copy(h.object.position).add(new T.Vector3(0,.07,0));};
-  const onUp=(e:PointerEvent)=>{if(e.button!==0||Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)return;const hits=hit(e);if(current.current.planning&&current.current.tool){const h=hits.find(h=>h.object.userData.cell!==undefined);current.current.onCell(h?h.object.userData.cell:-1);return;}
-   for(const h of hits){let o:T.Object3D|null=h.object;while(o&&o.userData.animal===undefined)o=o.parent;if(o){const a=current.current.snapshot.animals.find(a=>a.id===o!.userData.animal);if(a){current.current.onInspect(`${a.species==='deer'?'鹿':'狼'} #${a.id+1} · 能量 ${a.energy.toFixed(1)} · 位于地块 ${a.cell+1}`);return;}}if(h.object.userData.cell!==undefined){const c=current.current.snapshot.cells[h.object.userData.cell];current.current.onInspect(`地块 ${c.id+1} · 草地覆盖 ${Math.round(c.grass*100)}%${c.water?' · 水源覆盖区':''}`);return;}}
+  const onMove=(e:PointerEvent)=>{const p=current.current;hover=p.planning&&p.tool?cellAt(e):-1;};
+  const onLeave=()=>{hover=-1;};
+  const onUp=(e:PointerEvent)=>{if(e.button!==0||Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)return;const p=current.current;
+   if(p.planning&&p.tool){p.onCell(cellAt(e));return;}
+   if(actors){const h=cast(e,actors.objects())[0];const id=h?actors.animalAt(h.object):undefined;const a=id===undefined?undefined:p.snapshot.animals.find(a=>a.id===id);
+    if(a){const act=actors.activity(a.id);p.onInspect(`${a.species==='deer'?'鹿':'狼'} #${a.id+1} · 能量 ${a.energy.toFixed(1)} · 位于地块 ${a.cell+1} · ${ACTIVITY[act]}${a.energy<1.5?' · 能量不足':''}${act==='drink'?' · 喝水只是画面表现，不影响实验结果':''}`);return;}}
+   const cell=cellAt(e);if(cell>=0){const c=p.snapshot.cells[cell];p.onInspect(`地块 ${c.id+1} · 草地覆盖 ${Math.round(c.grass*100)}%${c.water?' · 水源覆盖区':''}`);}
   };
-  renderer.domElement.addEventListener('pointerdown',onDown);renderer.domElement.addEventListener('pointermove',onMove);renderer.domElement.addEventListener('pointerup',onUp);
-  const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();let frame=0,lastFrame=performance.now();
-  const tick=()=>{frame=requestAnimationFrame(tick);const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.06);lastFrame=now;if(document.hidden)return;sync();if(lastView!==current.current.view){lastView=current.current.view;camera.position.set(...(lastView%2===0?[27,30,34]:[14,6,17]) as [number,number,number]);controls.target.set(0,0,0);}
-   for(const [id,obj]of actors){const target=targets.get(id)!;const d=obj.position.distanceTo(target);if(d>.04){const angle=Math.atan2(target.x-obj.position.x,target.z-obj.position.z);obj.rotation.y=angle;obj.position.lerp(target,reduced?1:Math.min(1,dt*2.7));}if(!reduced)mixers.get(id)?.update(dt*(d>.04?1:.12));}
-   rain.visible=!reduced&&current.current.snapshot.weather==='rain';if(rain.visible){for(let i=0;i<450;i++){rainPos[i*3+1]-=dt*9;if(rainPos[i*3+1]<0)rainPos[i*3+1]=18;}rainGeo.attributes.position.needsUpdate=true;}controls.update();renderer.render(scene,camera);
+  renderer.domElement.addEventListener('pointerdown',onDown);renderer.domElement.addEventListener('pointermove',onMove);renderer.domElement.addEventListener('pointerleave',onLeave);renderer.domElement.addEventListener('pointerup',onUp);
+  const resize=()=>{renderer.setSize(host.clientWidth,host.clientHeight);tags.setSize(host.clientWidth,host.clientHeight);camera.aspect=host.clientWidth/Math.max(1,host.clientHeight);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(host);resize();
+  // 自动降级：帧时持续超预算就依次降分辨率、关阴影、草丛减半、简化海面（只降不升）
+  function degrade(level:Level){console.info(`[quality] level ${level}`);
+   if(level===1)renderer.setPixelRatio(Math.min(devicePixelRatio,1.7)*.75);// 与启动时同一上限，第 1 级真正降到 .75
+   else if(level===2){renderer.shadowMap.enabled=false;scene.traverse(o=>{if(!(o instanceof T.Mesh||o instanceof T.Points||o instanceof T.Line))return;
+    for(const m of Array.isArray(o.material)?o.material:[o.material])m.needsUpdate=true;if(o instanceof T.Mesh&&o.customDepthMaterial)o.customDepthMaterial.needsUpdate=true;});}
+   else if(level===3)vegetation?.setDensityScale(.5);
+   else if(level===4)sea.setSimple(true);}
+  let frame=0,lastFrame=performance.now(),time=0;
+  // 从后台切回前台：重新开始降级统计窗口，并把上一帧时间设为现在，免得第一帧拿到一个过时的 60 毫秒
+  const onVisible=()=>{if(document.hidden)return;const now=performance.now();governor.reset(now);lastFrame=now;};document.addEventListener('visibilitychange',onVisible);
+  const tick=()=>{frame=requestAnimationFrame(tick);const now=performance.now(),dt=Math.min((now-lastFrame)/1000,.06);lastFrame=now;if(document.hidden)return;
+   const level=governor.sample(dt*1000,now);if(level!==null)degrade(level);// 后台时不采样
+   const p=current.current;
+   actors?.update(now,dt,{allowDrink:!p.playing&&p.speed===1,sources:p.sources,snapshot:p.snapshot});// 先 update：让 actors 拿到本帧的水源点，再由 sync 摆位置
+   sync(now);highlight();
+   if(lastView!==p.view){lastView=p.view;camera.position.set(...VIEWS[lastView%2]);controls.target.set(0,0,0);}
+   if(!reduced)time+=dt;sea.update(time);ponds.update(time);scenery?.update(time,dt,reduced);
+   controls.update();renderer.render(scene,camera);tags.render(camera,now);
   };tick();
-  return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener('pointerdown',onDown);renderer.domElement.removeEventListener('pointermove',onMove);renderer.domElement.removeEventListener('pointerup',onUp);mixers.forEach(m=>m.stopAllAction());const gs=new Set<T.BufferGeometry>(),ms=new Set<T.Material>();scene.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}});gs.forEach(g=>g.dispose());ms.forEach(m=>{Object.values(m).forEach(v=>{if(v instanceof T.Texture)v.dispose();});m.dispose();});renderer.dispose();host.replaceChildren();};
+  return()=>{disposed=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();document.removeEventListener('visibilitychange',onVisible);
+   renderer.domElement.removeEventListener('pointerdown',onDown);renderer.domElement.removeEventListener('pointermove',onMove);renderer.domElement.removeEventListener('pointerleave',onLeave);renderer.domElement.removeEventListener('pointerup',onUp);
+   const gs=new Set<T.BufferGeometry>(),ms=new Set<T.Material>();
+   const collect=(root:T.Object3D)=>root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points||o instanceof T.Line){gs.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])ms.add(m);}
+    if(o instanceof T.Mesh&&o.customDepthMaterial)ms.add(o.customDepthMaterial);if(o instanceof T.InstancedMesh)o.dispose();});
+   collect(scene);for(const g of templates)collect(g.scene);// 模板与克隆共用几何体；模板自带的原始材质也一并释放
+   tags.dispose();actors?.dispose();sea.dispose();ponds.dispose();
+   gs.forEach(g=>g.dispose());ms.forEach(m=>{Object.values(m).forEach(v=>{if(v instanceof T.Texture)v.dispose();});m.dispose();});
+   if(cards)Object.values(cards).forEach(t=>t.dispose());
+   fibre.dispose();if(scene.background instanceof T.Texture)scene.background.dispose();
+   renderer.dispose();host.replaceChildren();};
  },[]);
  return <><div className="island" ref={mount} aria-label="可旋转、缩放和点击地块的三维生态岛"/>{status&&<div className="scene-status" role="status">{status}</div>}</>;
 }

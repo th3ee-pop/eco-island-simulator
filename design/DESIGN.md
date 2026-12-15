@@ -145,7 +145,7 @@ EcoIslandPrototype.pause();
 
 ### 3D资源
 
-按用户已确定的方案使用 Kenney Nature Kit 与 Quaternius Ultimate Animated Animal Pack 的 CC0 模型。本交付未下载或伪装包含这些3D资产；当前树木、营地、鹿和狼都是原型SVG几何。父工程负责下载核验、资产清单、动画绑定与模型性能。
+鹿和狼使用 Quaternius Ultimate Animated Animal Pack（CC0）；场景布景为纸艺卡片，见 `docs/superpowers/specs/2026-12-10-paper-island-scene-design.md`。
 
 ## 验证记录
 
